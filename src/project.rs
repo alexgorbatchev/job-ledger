@@ -111,6 +111,10 @@ fn origin(git: &Path) -> Option<String> {
             in_origin = line == "[remote \"origin\"]";
         } else if in_origin && let Some(url) = line.strip_prefix("url") {
             let url = url.trim_start().strip_prefix('=')?.trim();
+            // Tests clone from a directory next to theirs; its name says nothing.
+            if url.starts_with(['/', '.']) || url.starts_with("file:") {
+                return None;
+            }
             let name = url.trim_end_matches('/').rsplit(['/', ':']).next()?;
             let name = name.trim_end_matches(".git");
             return (!name.is_empty()).then(|| name.to_owned());
@@ -204,6 +208,10 @@ mod tests {
         let found = locate(&worktree);
         assert_eq!(found.project.as_deref(), Some("studio"));
         assert_eq!(found.branch, None);
+
+        let fixture = temp.path().join("fixture");
+        clone(&fixture, "/tmp/x/origin.git");
+        assert_eq!(locate(&fixture).project, None);
     }
 
     #[test]

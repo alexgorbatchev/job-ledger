@@ -17,6 +17,9 @@ use std::{
 /// A usage report can arrive after the exit it belongs to, on a socket of its own.
 const SETTLE: Duration = Duration::from_secs(2);
 const UNKNOWN_EXIT: i32 = -1;
+/// Tests start commands by the hundred to look at their output. Below this many seconds
+/// only the job around them is kept, which counts what they used.
+const SHORTEST_NESTED: f64 = 1.0;
 
 /// The agent session that started a job.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -216,13 +219,13 @@ impl<P: Processes> Tracker<P> {
         };
         let parent = self.members.get(&process).map(|member| member.job);
         let around = parent.and_then(|parent| self.jobs.get(&parent));
-        let (mut location, session) = self.processes.context(process);
-        let target = target.and_then(|target| relative_target(&target, &location.root));
-        // `npx tsc` and the `tsc` it starts are one job, not two.
-        if around.is_some_and(|around| around.job.name == name && around.job.target == target) {
+        // `npx tsc` and the `tsc` it starts are one job, and so are `bun test` and its workers.
+        if around.is_some_and(|around| around.job.name == name) {
             return;
         }
         let parent_id = around.map(|around| around.job.id.clone());
+        let (mut location, session) = self.processes.context(process);
+        let target = target.and_then(|target| relative_target(&target, &location.root));
         // Tests that work in a temporary directory belong to the project testing there.
         if location.project.is_none()
             && location.workspace.is_none()
@@ -325,7 +328,10 @@ impl<P: Processes> Tracker<P> {
             {
                 nested.parent = tracked.parent;
             }
-            finished.push(tracked.finish());
+            let job = tracked.finish();
+            if job.parent.is_none() || job.seconds >= SHORTEST_NESTED {
+                finished.push(job);
+            }
         }
         self.exited.retain(|(process, at)| {
             let keep = !settled(*at);
@@ -545,8 +551,8 @@ mod tests {
     }
 
     #[test]
-    fn counts_a_launcher_and_the_tool_it_starts_once() {
-        let mut tracker = tracker(&[(10, "node /x/tsc -p ."), (11, "node /y/tsc -p .")]);
+    fn counts_a_command_that_starts_itself_once() {
+        let mut tracker = tracker(&[(10, "bun test a.test.ts"), (11, "bun test --test-worker")]);
         play(
             &mut tracker,
             &[
@@ -567,11 +573,7 @@ mod tests {
 
     #[test]
     fn takes_over_jobs_that_were_already_running() {
-        let lines = [
-            (10, "just check"),
-            (12, "bun test"),
-            (91, "bun test /w/x/a"),
-        ];
+        let lines = [(10, "just check"), (12, "bun test"), (91, "tsc /w/x/a")];
         let found = |process, parent, seconds, ended_seconds: u64| Running {
             process,
             parent,
@@ -627,6 +629,29 @@ mod tests {
         assert_eq!(
             (test.cpu_seconds, &test.parent),
             (11.0, &Some(check.id.clone()))
+        );
+    }
+
+    #[test]
+    fn leaves_very_short_jobs_to_the_one_around_them() {
+        let mut tracker = tracker(&[(10, "bun test"), (11, "just check")]);
+        play(
+            &mut tracker,
+            &[
+                exec(10, 1),
+                fork(10, 11),
+                exec(11, 1),
+                used(11, 3, 1),
+                exit(11, 1, 1),
+                exit(10, 0, 1),
+            ],
+            at(1),
+        );
+        let jobs = tracker.finished(at(9));
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(
+            (jobs[0].name.as_str(), jobs[0].cpu_seconds),
+            ("bun test", 3.0)
         );
     }
 

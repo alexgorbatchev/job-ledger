@@ -18,6 +18,7 @@
 # How it Really Works
 
 - **Source:** The recorder listens to the kernel's process connector and taskstats sockets, which needs root. It reads `/proc` to learn a job's command, directory and session. It never touches the jobs.
+- **Nesting:** The tests that `just check` starts are a job of their own, and count toward `just check` too. One that lasts less than a second only counts toward the job around it, because tests start commands by the hundred.
 - **Privacy:** Only the command's name and its file arguments are stored. Other arguments and the environment are read but never written, because they can hold secrets.
 - **Outages:** Records wait in `/var/lib/job-ledger/spool` while the database is unavailable.
 - **Gaps:** Jobs already running when the recorder starts are marked incomplete, because part of what they used is unknown. Work handed to a daemon, such as `docker build`, is not counted. On macOS only relay-jobs records are available.
@@ -36,6 +37,16 @@ relay_jobs = "/home/me/.local/state/relay-jobs"   # default: no import
 filesystems = ["/"]                               # default; free space is recorded
 retention_days = 400                              # default
 ```
+
+To install from a checkout:
+
+```sh
+just build
+sudo deploy/postgres/install.sh 192.0.2.10 10.0.0.2   # optional: Postgres in Docker on port 5433
+sudo deploy/install-recorder.sh                       # after writing /etc/job-ledger.toml
+```
+
+The database's passwords are in `/etc/job-ledger/postgres/.env`: `job_ledger` writes, `job_ledger_reader` only reads.
 
 # Quick Start
 

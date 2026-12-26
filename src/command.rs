@@ -85,6 +85,12 @@ pub fn recognize(arguments: &[String]) -> Option<Command> {
         .filter(|argument| !argument.starts_with('-') && !argument.starts_with('+'))
         .collect();
     let first = words.first().copied();
+    // A script is what runs, not what it was pointed at.
+    let itself = match (program, first) {
+        ("bun" | "npm" | "pnpm", Some("run")) => words.get(1).copied(),
+        ("bun", first) => first,
+        _ => None,
+    };
     let (name, kind) = match (program, first) {
         ("just" | "make", None) => (program.to_owned(), Kind::Other),
         ("just" | "make", Some(first)) => recipe(program, first, words.get(1).copied())?,
@@ -102,7 +108,7 @@ pub fn recognize(arguments: &[String]) -> Option<Command> {
     Some(Command {
         name,
         kind: if watches(rest) { Kind::Service } else { kind },
-        target: target(rest),
+        target: target(rest.iter().filter(|word| Some(word.as_str()) != itself)),
     })
 }
 
@@ -115,7 +121,7 @@ fn tool(name: &str, rest: &[String]) -> Option<Command> {
     Some(Command {
         name: (*name).to_owned(),
         kind: if watches(rest) { Kind::Service } else { *kind },
-        target: target(rest),
+        target: target(rest.iter()),
     })
 }
 
@@ -185,9 +191,8 @@ fn plain(word: &str) -> bool {
 }
 
 /// Arguments that name files. Values such as `KEY=…` and URLs are never kept.
-fn target(arguments: &[String]) -> Option<String> {
+fn target<'a>(arguments: impl Iterator<Item = &'a String>) -> Option<String> {
     let files: Vec<&str> = arguments
-        .iter()
         .map(String::as_str)
         .filter(|argument| {
             !argument.starts_with('-')
@@ -265,6 +270,17 @@ mod tests {
             let found = recognized(line).unwrap_or_else(|| panic!("{line} is not recognized"));
             assert_eq!((found.0.as_str(), found.1), (name, kind), "{line}");
         }
+    }
+
+    #[test]
+    fn tells_a_script_from_the_files_it_is_given() {
+        let target = |line| recognized(line).unwrap().2;
+        assert_eq!(target("bun scripts/gate.ts --jobs 2"), None);
+        assert_eq!(target("bun run scripts/gate.ts"), None);
+        assert_eq!(
+            target("bun scripts/check.ts src/a.ts").as_deref(),
+            Some("src/a.ts")
+        );
     }
 
     #[test]
