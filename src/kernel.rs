@@ -1,9 +1,6 @@
 //! The netlink sockets process events and usage reports arrive on.
 
-use crate::{
-    events::{self, Event},
-    tracker::Now,
-};
+use crate::events::{self, Received};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -11,7 +8,6 @@ use rustix::{
         AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, bind, netlink, recv, send,
         socket_with, sockopt,
     },
-    time::{ClockId, clock_gettime},
 };
 use std::{io, os::fd::OwnedFd, time::Duration};
 
@@ -24,23 +20,6 @@ pub struct Kernel {
     usage: OwnedFd,
     family: u16,
     buffer: Vec<u8>,
-}
-
-/// Events from one wait, in the order they apply.
-#[derive(Default)]
-pub struct Received {
-    pub events: Vec<Event>,
-    /// The kernel dropped events because they were not read in time.
-    pub lost: bool,
-}
-
-pub fn now() -> Now {
-    let seconds = |time: Timespec| time.tv_sec as f64 + time.tv_nsec as f64 / 1e9;
-    let monotonic = clock_gettime(ClockId::Monotonic);
-    Now {
-        wall_seconds: seconds(clock_gettime(ClockId::Realtime)),
-        nanos: monotonic.tv_sec as u64 * 1_000_000_000 + monotonic.tv_nsec as u64,
-    }
 }
 
 impl Kernel {
@@ -128,4 +107,10 @@ fn drain(socket: &OwnedFd, buffer: &mut [u8], lost: &mut bool) -> io::Result<Opt
             Err(error) => return Err(error.into()),
         }
     }
+}
+
+/// Lets everything else on the machine go before the calling thread.
+pub fn give_way() {
+    // On Linux this applies to the thread, not to the process.
+    let _ = rustix::process::setpriority_process(None, 19);
 }

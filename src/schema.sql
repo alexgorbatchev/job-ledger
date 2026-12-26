@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS relay_jobs (
     sync_seconds double precision,
     execution_seconds double precision
 );
+-- True for the worker's copy of a record, which the coordinator's replaces.
+ALTER TABLE relay_jobs ADD COLUMN IF NOT EXISTS from_worker boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS relay_jobs_created_at ON relay_jobs (created_at);
 CREATE INDEX IF NOT EXISTS relay_jobs_workspace ON relay_jobs (workspace, created_at);
 

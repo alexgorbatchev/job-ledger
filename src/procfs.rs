@@ -23,6 +23,10 @@ pub struct ProcFs {
 }
 
 impl ProcFs {
+    pub fn system() -> Self {
+        Self::new("/proc")
+    }
+
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
@@ -95,37 +99,6 @@ impl ProcFs {
         let ours = fs::read_to_string(self.root.join("self/mountinfo")).ok()?;
         host_path(&directory, &mounts(&theirs), &mounts(&ours))
     }
-
-    fn session(&self, process: u32) -> Session {
-        let bytes = fs::read(self.file(process, "environ")).unwrap_or_default();
-        let text = String::from_utf8_lossy(&bytes);
-        let value = |name: &str| {
-            text.split('\0')
-                .find_map(|entry| entry.strip_prefix(name)?.strip_prefix('='))
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-        };
-        let thread = value("T3CODE_THREAD_ID");
-        if let Some(session) = value("CODEX_SESSION_ID").or_else(|| value("CODEX_THREAD_ID")) {
-            Session {
-                agent: Some("codex".into()),
-                session: Some(session),
-                thread,
-            }
-        } else if value("CLAUDECODE").is_some() {
-            Session {
-                agent: Some("claude".into()),
-                session: value("CLAUDE_CODE_SESSION_ID"),
-                thread,
-            }
-        } else {
-            Session {
-                agent: value("AI_AGENT"),
-                session: None,
-                thread,
-            }
-        }
-    }
 }
 
 impl Processes for ProcFs {
@@ -143,7 +116,11 @@ impl Processes for ProcFs {
             .directory(process)
             .map(|directory| locate(&directory))
             .unwrap_or_default();
-        (location, self.session(process))
+        let environment = fs::read(self.file(process, "environ")).unwrap_or_default();
+        (
+            location,
+            Session::from_environment(&String::from_utf8_lossy(&environment)),
+        )
     }
 
     fn cpu_micros(&self, process: u32) -> Option<u64> {

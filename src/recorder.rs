@@ -1,14 +1,20 @@
 //! The service that records jobs on this machine.
 
+#[cfg(target_os = "macos")]
+use crate::macos::{Kernel, Machine, give_way};
 use crate::{
     config::Config,
-    disk::{Areas, Directory, measure},
-    kernel::{Kernel, Received, now},
-    procfs::ProcFs,
+    disk::{Areas, measure},
+    events::Received,
     relay::Importer,
     spool::{Batch, FileSystem, Spool},
     store::Store,
     tracker::{Now, Tracker},
+};
+#[cfg(target_os = "linux")]
+use crate::{
+    kernel::{Kernel, give_way},
+    procfs::ProcFs as Machine,
 };
 use std::{
     fs, io,
@@ -25,13 +31,15 @@ const FLUSH: Duration = Duration::from_secs(10);
 const SAMPLE: Duration = Duration::from_secs(60);
 /// A pass reads every file's size, which takes minutes on a large disk.
 const MEASURE: Duration = Duration::from_secs(6 * 60 * 60);
+/// How often relay-jobs records are looked through.
+const IMPORT: Duration = Duration::from_secs(60);
 const PRUNE: Duration = Duration::from_secs(24 * 60 * 60);
 /// Imported records per batch; the first import can bring tens of thousands.
 const IMPORTED: usize = 1_000;
 
 /// Records until `stop` is set, then writes what finished.
 pub fn serve(config: &Config, stop: &AtomicBool) -> io::Result<()> {
-    let processes = ProcFs::new("/proc");
+    let processes = Machine::system();
     let host = config.host.clone().unwrap_or_else(|| {
         rustix::system::uname()
             .nodename()
@@ -48,32 +56,44 @@ pub fn serve(config: &Config, stop: &AtomicBool) -> io::Result<()> {
             .name("shipper".into())
             .spawn(move || ship(&config, &waiting))?
     };
-    let (measured, sizes) = channel();
+    let (gathered, extra) = channel();
     eprintln!("recording jobs on {host}");
+    let importers: Vec<_> = [
+        config.relay_jobs.as_deref().map(Importer::coordinator),
+        config
+            .relay_worker
+            .as_deref()
+            .map(|state| Importer::worker(state, &host)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     let mut recorder = Recorder {
         host,
         tracker,
-        alive: ProcFs::new("/proc"),
+        alive: Machine::system(),
         filesystems: config.filesystems.clone(),
-        importer: config.relay_jobs.as_deref().map(Importer::new),
         spool,
         batch: Batch::default(),
         flushed: Instant::now(),
         sampled: None,
-        import_failed: false,
-        sizes,
+        extra,
         added,
     };
     // The kernel already reports events, so nothing starts unseen in between.
-    recorder.tracker.adopt(recorder.alive.running()?, now());
+    recorder
+        .tracker
+        .adopt(recorder.alive.running()?, Now::read());
     let mut result = Ok(());
     thread::scope(|scope| {
         let host = recorder.host.clone();
+        let measured = gathered.clone();
         scope.spawn(move || watch_disks(config, &host, stop, &measured));
+        scope.spawn(move || watch_relay(importers, stop, &gathered));
         while !stop.load(Ordering::Relaxed) && !shipper.is_finished() {
             result = kernel
                 .receive(Duration::from_secs(1))
-                .and_then(|received| recorder.step(received, now()));
+                .and_then(|received| recorder.step(received, Now::read()));
             if result.is_err() {
                 break;
             }
@@ -90,16 +110,15 @@ pub fn serve(config: &Config, stop: &AtomicBool) -> io::Result<()> {
 
 struct Recorder {
     host: String,
-    tracker: Tracker<ProcFs>,
-    alive: ProcFs,
+    tracker: Tracker<Machine>,
+    alive: Machine,
     filesystems: Vec<PathBuf>,
-    importer: Option<Importer>,
     spool: Spool,
     batch: Batch,
     flushed: Instant,
     sampled: Option<Instant>,
-    import_failed: bool,
-    sizes: Receiver<Vec<Directory>>,
+    /// What the slower threads gathered.
+    extra: Receiver<Batch>,
     added: Sender<()>,
 }
 
@@ -113,12 +132,6 @@ impl Recorder {
             self.tracker.reconcile(&self.alive.alive()?, now, true);
         }
         self.batch.add_jobs(self.tracker.finished(now));
-        for directories in self.sizes.try_iter() {
-            self.spool.add(&Batch {
-                directories,
-                ..Batch::default()
-            })?;
-        }
         if self
             .sampled
             .is_none_or(|sampled| sampled.elapsed() >= SAMPLE)
@@ -147,34 +160,14 @@ impl Recorder {
                 });
             }
         }
-        self.import()
-    }
-
-    fn import(&mut self) -> io::Result<()> {
-        let Some(importer) = &mut self.importer else {
-            return Ok(());
-        };
-        match importer.changed() {
-            Ok(jobs) => {
-                self.import_failed = false;
-                for some in jobs.chunks(IMPORTED) {
-                    self.spool.add(&Batch {
-                        relay_jobs: some.to_vec(),
-                        ..Batch::default()
-                    })?;
-                }
-            }
-            Err(error) if !self.import_failed => {
-                self.import_failed = true;
-                eprintln!("relay-jobs records are unavailable: {error}");
-            }
-            Err(_) => {}
-        }
         Ok(())
     }
 
     fn flush(&mut self) -> io::Result<()> {
         self.flushed = Instant::now();
+        for batch in self.extra.try_iter() {
+            self.spool.add(&batch)?;
+        }
         if !self.batch.is_empty() {
             self.spool.add(&std::mem::take(&mut self.batch))?;
         }
@@ -183,14 +176,48 @@ impl Recorder {
     }
 }
 
+/// Imports relay-jobs records until `stop` is set. The first import reads thousands of files,
+/// and jobs would go unseen on macOS if recording waited for it.
+fn watch_relay(mut importers: Vec<Importer>, stop: &AtomicBool, imported: &Sender<Batch>) {
+    let mut failed = false;
+    let mut last: Option<Instant> = None;
+    while !importers.is_empty() && !stop.load(Ordering::Relaxed) {
+        if last.is_some_and(|last| last.elapsed() < IMPORT) {
+            thread::sleep(Duration::from_secs(1));
+            continue;
+        }
+        last = Some(Instant::now());
+        let mut failure = None;
+        for importer in &mut importers {
+            match importer.changed() {
+                Ok(jobs) => {
+                    for some in jobs.chunks(IMPORTED) {
+                        // The recorder is gone when this fails.
+                        let _ = imported.send(Batch {
+                            relay_jobs: some.to_vec(),
+                            ..Batch::default()
+                        });
+                    }
+                }
+                Err(error) => failure = Some(error),
+            }
+        }
+        if let Some(error) = &failure
+            && !failed
+        {
+            eprintln!("relay-jobs records are unavailable: {error}");
+        }
+        failed = failure.is_some();
+    }
+}
+
 /// Measures the named areas now and then until `stop` is set.
-fn watch_disks(config: &Config, host: &str, stop: &AtomicBool, measured: &Sender<Vec<Directory>>) {
-    let areas = Areas::new(&config.areas);
+fn watch_disks(config: &Config, host: &str, stop: &AtomicBool, measured: &Sender<Batch>) {
+    let areas = Areas::new(&config.areas, cfg!(target_os = "macos"));
     if areas.is_empty() {
         return;
     }
-    // On Linux this applies to the calling thread: jobs go first.
-    let _ = rustix::process::setpriority_process(None, 19);
+    give_way();
     let stopped = || stop.load(Ordering::Relaxed);
     // Survives restarts, so updating the recorder does not start another pass.
     let stamp = config.spool.join("measured");
@@ -203,7 +230,7 @@ fn watch_disks(config: &Config, host: &str, stop: &AtomicBool, measured: &Sender
             thread::sleep(Duration::from_secs(1));
             continue;
         }
-        let at = now().wall_seconds;
+        let at = Now::read().wall_seconds;
         // Growth compares whole passes, so one that is cut short leaves nothing behind.
         let mut found = Vec::new();
         for mount in &config.filesystems {
@@ -213,7 +240,11 @@ fn watch_disks(config: &Config, host: &str, stop: &AtomicBool, measured: &Sender
                 Err(error) => eprintln!("cannot measure {}: {error}", mount.display()),
             }
         }
-        let _ = measured.send(found); // the recorder is gone when this fails
+        // The recorder is gone when this fails.
+        let _ = measured.send(Batch {
+            directories: found,
+            ..Batch::default()
+        });
         if let Err(error) = fs::write(&stamp, "") {
             eprintln!("disk use is measured once: {error}");
             return;

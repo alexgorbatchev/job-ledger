@@ -20,6 +20,8 @@ pub struct Config {
     pub spool: PathBuf,
     /// State directory of a relay-jobs coordinator to import job records from.
     pub relay_jobs: Option<PathBuf>,
+    /// State directory of a relay-jobs worker, for jobs that other coordinators sent here.
+    pub relay_worker: Option<PathBuf>,
     /// Mount points whose free space is recorded, and whose use when `areas` are named.
     #[serde(default = "default_filesystems")]
     pub filesystems: Vec<PathBuf>,

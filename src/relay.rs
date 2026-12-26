@@ -1,5 +1,6 @@
-//! Job records of a relay-jobs coordinator. They cover machines the recorder does not
-//! run on, and name the project behind every worker workspace.
+//! Job records of relay-jobs. A coordinator's cover machines the recorder does not run on.
+//! A worker's cover jobs that other coordinators sent. Both name the project behind a
+//! worker workspace.
 
 use crate::{
     command::{Kind, recognize},
@@ -27,6 +28,9 @@ pub struct RelayJob {
     pub queue_seconds: Option<f64>,
     pub sync_seconds: Option<f64>,
     pub execution_seconds: Option<f64>,
+    /// The worker's copy of the record. It knows less than the coordinator's.
+    #[serde(default)]
+    pub from_worker: bool,
 }
 
 #[derive(Deserialize)]
@@ -93,20 +97,32 @@ impl From<Record> for RelayJob {
             queue_seconds: seconds(record.timings.queue_ms),
             sync_seconds: seconds(record.timings.sync_ms),
             execution_seconds: seconds(record.timings.execution_ms),
+            from_worker: false,
         }
     }
 }
 
 pub struct Importer {
     jobs: PathBuf,
+    /// The name of this machine when the records are a worker's.
+    worker: Option<String>,
     /// Records changed before this moment were already returned.
     seen: SystemTime,
 }
 
 impl Importer {
-    pub fn new(state: &Path) -> Self {
+    pub fn coordinator(state: &Path) -> Self {
+        Self::new(state, None)
+    }
+
+    pub fn worker(state: &Path, host: &str) -> Self {
+        Self::new(state, Some(host.to_owned()))
+    }
+
+    fn new(state: &Path, worker: Option<String>) -> Self {
         Self {
             jobs: state.join("jobs"),
+            worker,
             seen: SystemTime::UNIX_EPOCH,
         }
     }
@@ -128,7 +144,12 @@ impl Importer {
             if let Ok(bytes) = fs::read(&path)
                 && let Ok(record) = serde_json::from_slice::<Record>(&bytes)
             {
-                jobs.push(record.into());
+                let mut job = RelayJob::from(record);
+                if let Some(host) = &self.worker {
+                    job.worker = Some(host.clone());
+                    job.from_worker = true;
+                }
+                jobs.push(job);
             }
         }
         // Another record may still be written with the same timestamp.
@@ -164,7 +185,7 @@ mod tests {
         record(temp.path(), "a", &json("a", "running"));
         record(temp.path(), "broken", "{");
         fs::create_dir_all(temp.path().join("jobs/empty")).unwrap();
-        let mut importer = Importer::new(temp.path());
+        let mut importer = Importer::coordinator(temp.path());
         let jobs = importer.changed().unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(
@@ -193,9 +214,19 @@ mod tests {
             "a",
             r#"{"id":"a","spec":{"command":["/bin/bash","-c","x"]},"state":"succeeded","worker":"","created":"c","updated":"u"}"#,
         );
-        let jobs = Importer::new(temp.path()).changed().unwrap();
+        let jobs = Importer::coordinator(temp.path()).changed().unwrap();
         assert_eq!((jobs[0].name.as_str(), jobs[0].kind), ("bash", Kind::Other));
         assert_eq!((&jobs[0].worker, &jobs[0].project), (&None, &None));
-        assert!(Importer::new(Path::new("/nonexistent")).changed().is_err());
+        assert!(!jobs[0].from_worker);
+        let jobs = Importer::worker(temp.path(), "builder").changed().unwrap();
+        assert_eq!(
+            (jobs[0].worker.as_deref(), jobs[0].from_worker),
+            (Some("builder"), true)
+        );
+        assert!(
+            Importer::coordinator(Path::new("/nonexistent"))
+                .changed()
+                .is_err()
+        );
     }
 }

@@ -23,6 +23,22 @@ build:
     mkdir -p bin
     cp "${CARGO_TARGET_DIR:-target}/release/job-ledger" bin/job-ledger
 
+# Build this machine's release archive into dist/: Linux x86-64 or Apple silicon
+package:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "$(uname -sm)" in
+        "Linux x86_64") target=x86_64-unknown-linux-musl name=linux_amd64 ;;
+        "Darwin arm64") target=aarch64-apple-darwin name=darwin_arm64 ;;
+        *) echo "Releases are built on Linux x86-64 and Apple silicon." >&2; exit 1 ;;
+    esac
+    version=$(cargo pkgid --locked | sed 's/.*[#@]//')
+    cargo build --release --locked --target "$target"
+    mkdir -p dist
+    # Without this, macOS adds its file attributes as extra `._` files.
+    COPYFILE_DISABLE=1 tar --no-xattrs -czf "dist/job-ledger_${version}_$name.tar.gz" README.md LICENSE deploy \
+        -C "${CARGO_TARGET_DIR:-$PWD/target}/$target/release" job-ledger
+
 fmt:
     cargo fmt --all
 
@@ -67,3 +83,4 @@ check: fmt-check lint coverage
 
 clean:
     cargo clean
+    rm -rf dist

@@ -4,11 +4,11 @@ description: Use when checking what tests, checks or builds cost in time, proces
 author: alexgorbatchev
 metadata:
   created_on: 2026-12-26 06:40
-  last_modified: 2026-12-26 07:15
+  last_modified: 2026-12-26 10:30
   status: current
 ---
 
-`job-ledger` reads a database of development jobs: tests, checks, builds and `just` recipes with everything their processes used. A recorder service on each Linux machine fills it. Set `AGENT=1` for tab-separated rows with a header; without it, tables. Times print as `9.5s`, `90s`, `12m` or `2.5h`, sizes in decimal units.
+`job-ledger` reads a database of development jobs: tests, checks, builds and `just` recipes with everything their processes used. A recorder service on each Linux or macOS machine fills it. Set `AGENT=1` for tab-separated rows with a header; without it, tables. Times print as `9.5s`, `90s`, `12m` or `2.5h`, sizes in decimal units.
 
 ## Find what is expensive
 
@@ -57,7 +57,7 @@ AGENT=1 job-ledger disk usage --by path --project my-app
 
 ## `job-ledger recorder serve`
 
-Records until SIGINT or SIGTERM. Needs Linux and root, and one instance per machine. It reads process events from the kernel and changes nothing about the jobs. Records wait in the spool while the database is unavailable. Creates and upgrades the database tables at start and deletes expired records daily.
+Records until SIGINT or SIGTERM. Needs root on Linux and the user's own account on macOS, and one instance per machine. It changes nothing about the jobs. On macOS it looks at processes once a second, so shorter ones are missed and `written` is a lower bound. Records wait in the spool while the database is unavailable. Creates and upgrades the database tables at start and deletes expired records daily.
 
 CPU and memory use of work handed to a daemon, such as `docker build`, is not included.
 
@@ -68,8 +68,9 @@ CPU and memory use of work handed to a daemon, such as `docker build`, is not in
 ```toml
 database = "postgres://user:password@host/job_ledger"  # required
 host = "build-1"                        # name of this machine; default: its host name
-spool = "/var/lib/job-ledger/spool"     # default
+spool = "/var/lib/job-ledger/spool"     # default; on macOS, name a directory of the user
 relay_jobs = "/home/me/.local/state/relay-jobs"  # import a coordinator's job records; default: none
+relay_worker = "/home/me/.local/state/relay-jobs-worker"  # name jobs other coordinators sent here; default: none
 filesystems = ["/"]                     # mount points whose free space is recorded; default
 retention_days = 400                    # default
 

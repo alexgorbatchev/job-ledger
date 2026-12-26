@@ -4,3 +4,4 @@
 /coverage/
 *.profraw
 *.profdata
+/dist/

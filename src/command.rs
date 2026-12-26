@@ -91,6 +91,8 @@ pub fn recognize(arguments: &[String]) -> Option<Command> {
         ("bun", first) => first,
         _ => None,
     };
+    // Cargo is given folders to work in, never the test files to run.
+    let files = if program == "cargo" { &[] } else { rest };
     let (name, kind) = match (program, first) {
         ("just" | "make", None) => (program.to_owned(), Kind::Other),
         ("just" | "make", Some(first)) => recipe(program, first, words.get(1).copied())?,
@@ -108,7 +110,7 @@ pub fn recognize(arguments: &[String]) -> Option<Command> {
     Some(Command {
         name,
         kind: if watches(rest) { Kind::Service } else { kind },
-        target: target(rest.iter().filter(|word| Some(word.as_str()) != itself)),
+        target: target(files.iter().filter(|word| Some(word.as_str()) != itself)),
     })
 }
 
@@ -277,6 +279,7 @@ mod tests {
         let target = |line| recognized(line).unwrap().2;
         assert_eq!(target("bun scripts/gate.ts --jobs 2"), None);
         assert_eq!(target("bun run scripts/gate.ts"), None);
+        assert_eq!(target("cargo test --manifest-path native/Cargo.toml"), None);
         assert_eq!(
             target("bun scripts/check.ts src/a.ts").as_deref(),
             Some("src/a.ts")

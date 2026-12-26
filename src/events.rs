@@ -28,7 +28,20 @@ pub enum Event {
         status: u32,
         at_nanos: u64,
     },
+    /// Ended without anyone seeing how.
+    Vanish {
+        process: u32,
+        at_nanos: u64,
+    },
     Usage(Usage),
+}
+
+/// Events from one wait, in the order they apply.
+#[derive(Default)]
+pub struct Received {
+    pub events: Vec<Event>,
+    /// Events were dropped because they were not read in time.
+    pub lost: bool,
 }
 
 const NETLINK_HEADER: usize = 16;

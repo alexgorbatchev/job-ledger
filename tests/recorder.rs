@@ -1,5 +1,5 @@
-//! Records a real job through the kernel. Needs passwordless sudo, as on CI.
-#![cfg(target_os = "linux")]
+//! Records a real job. On Linux this needs passwordless sudo, as on CI.
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 mod common;
 
@@ -16,6 +16,9 @@ use std::{
 };
 
 fn can_sudo() -> bool {
+    if cfg!(target_os = "macos") {
+        return true;
+    }
     let allowed = Command::new("sudo")
         .args(["-n", "true"])
         .stderr(Stdio::null())
@@ -27,7 +30,13 @@ fn can_sudo() -> bool {
     allowed
 }
 
+/// A command with the rights the recorder has: root's on Linux, the user's on macOS.
 fn sudo(arguments: &[&str]) -> Command {
+    if cfg!(target_os = "macos") {
+        let mut command = Command::new(arguments[0]);
+        command.args(&arguments[1..]);
+        return command;
+    }
     let mut command = Command::new("sudo");
     command
         .args(["-n", "--preserve-env=LLVM_PROFILE_FILE"])
@@ -157,9 +166,22 @@ fn records_a_real_job() {
         .current_dir(&earlier)
         .spawn()
         .unwrap();
+    // Reading this record takes until something is written to it, longer than the job.
+    let slow = relay.join("jobs/slow");
+    fs::create_dir_all(&slow).unwrap();
+    let slow = slow.join("record.json");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&slow)
+            .status()
+            .unwrap()
+            .success()
+    );
     let recorder = Recorder::start(&config);
     sleep(Duration::from_secs(2));
     burn(&project);
+    fs::write(&slow, "{").unwrap();
+    fs::remove_file(&slow).unwrap();
     running.wait().unwrap();
     sleep(Duration::from_secs(4));
     let log = recorder.stop();
@@ -211,7 +233,11 @@ fn records_a_real_job() {
         )
         .unwrap()
         .get(0);
-    assert!((8_000_000..20_000_000).contains(&written), "{written}");
+    // The process that writes is gone before macOS is asked about it.
+    assert!(
+        cfg!(target_os = "macos") || (8_000_000..20_000_000).contains(&written),
+        "{written}"
+    );
     let adopted = client
         .query_one(
             "SELECT complete, seconds FROM jobs WHERE project = 'ledger-earlier'",

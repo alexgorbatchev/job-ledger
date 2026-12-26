@@ -38,10 +38,15 @@ struct Pattern {
 }
 
 /// Which directories to measure, by the name of the area they belong to.
-pub struct Areas(Vec<Pattern>);
+pub struct Areas {
+    patterns: Vec<Pattern>,
+    /// Never open a directory outside the named ones. macOS asks the person at the screen
+    /// before a program reads their documents, photos or other programs' data.
+    named_only: bool,
+}
 
 impl Areas {
-    pub fn new(named: &BTreeMap<String, Vec<PathBuf>>) -> Self {
+    pub fn new(named: &BTreeMap<String, Vec<PathBuf>>, named_only: bool) -> Self {
         let mut patterns: Vec<Pattern> = named
             .iter()
             .flat_map(|(area, paths)| paths.iter().map(move |path| (area, path)))
@@ -52,17 +57,20 @@ impl Areas {
             .collect();
         // A directory named exactly wins over a wildcard.
         patterns.sort_by_key(|pattern| pattern.parts.iter().filter(|part| *part == b"*").count());
-        Self(patterns)
+        Self {
+            patterns,
+            named_only,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.patterns.is_empty()
     }
 
     fn of(&self, path: &Path, depth: usize) -> Option<&str> {
         // Most directories lie deeper than every pattern, so look at the depth first.
         let mut candidates = self
-            .0
+            .patterns
             .iter()
             .filter(|pattern| pattern.parts.len() == depth)
             .peekable();
@@ -78,6 +86,32 @@ impl Areas {
             })
             .map(|pattern| pattern.area.as_str())
     }
+
+    /// Whether to stay out of a directory without a name of its own. Zero is the area
+    /// around everything, so any other holds it.
+    fn skips(&self, path: &Path, depth: usize, named: usize) -> bool {
+        self.named_only && named == 0 && {
+            let found = parts(path);
+            !self.patterns.iter().any(|pattern| {
+                pattern.parts.len() > depth
+                    && pattern
+                        .parts
+                        .iter()
+                        .zip(&found)
+                        .all(|(wanted, part)| wanted == b"*" || wanted == part)
+            })
+        }
+    }
+}
+
+/// The device numbers of the file system at `mount`. The one macOS starts from comes in
+/// two parts: the system, and everything else, which appears inside it.
+fn devices(mount: &Path) -> io::Result<Vec<u64>> {
+    let mut devices = vec![fs::metadata(mount)?.dev()];
+    if cfg!(target_os = "macos") && mount == Path::new("/") {
+        devices.push(fs::metadata("/System/Volumes/Data")?.dev());
+    }
+    Ok(devices)
 }
 
 fn parts(path: &Path) -> Vec<Vec<u8>> {
@@ -111,7 +145,7 @@ pub fn measure(
     at: f64,
     stop: &dyn Fn() -> bool,
 ) -> io::Result<Option<Vec<Directory>>> {
-    let device = fs::metadata(mount)?.dev();
+    let devices = devices(mount)?;
     let depth = parts(mount).len();
     let mut found = vec![Named {
         around: 0,
@@ -141,7 +175,7 @@ pub fn measure(
             let Ok(metadata) = entry.metadata() else {
                 continue;
             };
-            if metadata.dev() != device {
+            if !devices.contains(&metadata.dev()) {
                 continue;
             }
             let size = metadata.blocks() * 512;
@@ -173,6 +207,7 @@ pub fn measure(
                     });
                     found.len() - 1
                 }
+                None if areas.skips(&path, depth, visit.named) => continue,
                 None => visit.named,
             };
             waiting.push(Visit {
@@ -190,6 +225,13 @@ pub fn measure(
             found[around].bytes += bytes;
             found[around].rebuildable += std::mem::take(&mut found[at].rebuildable);
         }
+    }
+    if areas.named_only {
+        // The rest was not looked at, but the file system knows how much there is.
+        let space = rustix::fs::statvfs(mount)?;
+        let used = space.f_blocks.saturating_sub(space.f_bavail) * space.f_frsize;
+        let named: u64 = found[1..].iter().map(|named| named.bytes).sum();
+        found[0].bytes = used.saturating_sub(named);
     }
     let directories = found
         .into_iter()
@@ -224,12 +266,15 @@ mod tests {
         fs::write(path, vec![1; size]).unwrap();
     }
 
-    fn areas(root: &Path) -> Areas {
+    fn areas(root: &Path, named_only: bool) -> Areas {
         let named = |paths: &[&str]| paths.iter().map(|path| root.join(path)).collect();
-        Areas::new(&BTreeMap::from([
-            ("checkouts".to_owned(), named(&["repos/*", "trees/*/*"])),
-            ("the main one".to_owned(), named(&["repos/main"])),
-        ]))
+        Areas::new(
+            &BTreeMap::from([
+                ("checkouts".to_owned(), named(&["repos/*", "trees/*/*"])),
+                ("the main one".to_owned(), named(&["repos/main"])),
+            ]),
+            named_only,
+        )
     }
 
     #[test]
@@ -250,7 +295,7 @@ mod tests {
         }
         std::os::unix::fs::symlink(root.join("cache"), root.join("repos/link")).unwrap();
 
-        let found = measure(root, &areas(root), "server", 5.0, &|| false)
+        let found = measure(root, &areas(root, false), "server", 5.0, &|| false)
             .unwrap()
             .unwrap();
         let of = |path: &str| {
@@ -283,10 +328,35 @@ mod tests {
     }
 
     #[test]
+    fn stays_out_of_directories_without_a_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        file(root, "repos/studio/src/deep/a", 2 * UNIT);
+        file(root, "trees/studio/t3/a", 2 * UNIT);
+        file(root, "Documents/private", 2 * UNIT);
+        let areas = areas(root, true);
+        let skips = |path: &str, named| {
+            let path = root.join(path);
+            areas.skips(&path, parts(&path).len(), named)
+        };
+        assert!(skips("Documents", 0) && skips("trees/studio/t3/src", 0));
+        assert!(!skips("trees", 0) && !skips("trees/studio", 0) && !skips("trees/x/t3/src", 1));
+        let found = measure(root, &areas, "mac", 5.0, &|| false)
+            .unwrap()
+            .unwrap();
+        // The whole disk is in use, not only what was opened.
+        let space = rustix::fs::statvfs(root).unwrap();
+        let used = (space.f_blocks - space.f_bavail) * space.f_frsize;
+        let total: u64 = found.iter().map(|directory| directory.bytes).sum();
+        assert!(total.abs_diff(used) < 1 << 30, "{total} {used}");
+        assert_eq!(found.iter().filter(|found| found.area != REST).count(), 2);
+    }
+
+    #[test]
     fn ends_early_and_reports_a_missing_disk() {
         let temp = tempfile::tempdir().unwrap();
-        let areas = areas(temp.path());
-        assert!(!areas.is_empty() && Areas::new(&BTreeMap::new()).is_empty());
+        let areas = areas(temp.path(), false);
+        assert!(!areas.is_empty() && Areas::new(&BTreeMap::new(), false).is_empty());
         let early = measure(temp.path(), &areas, "server", 5.0, &|| true).unwrap();
         assert_eq!(early, None);
         assert!(measure(Path::new("/nonexistent"), &areas, "server", 5.0, &|| false).is_err());

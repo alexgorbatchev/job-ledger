@@ -204,6 +204,7 @@ fn names_the_project_of_a_relay_workspace_and_forgets_old_records() {
         queue_seconds: None,
         sync_seconds: None,
         execution_seconds: Some(1.5),
+        from_worker: false,
     };
     let batch = Batch {
         jobs: vec![Job {
@@ -250,6 +251,54 @@ fn names_the_project_of_a_relay_workspace_and_forgets_old_records() {
         .unwrap()
         .get(0);
     assert_eq!(left, 0);
+}
+
+#[test]
+fn prefers_the_record_of_the_coordinator_over_the_workers() {
+    let Some(database) = Database::new("worker") else {
+        return;
+    };
+    let mut store = Store::connect(&database.url).unwrap();
+    store.prepare(400).unwrap();
+    let theirs = RelayJob {
+        id: "r1".into(),
+        worker: Some("builder".into()),
+        workspace: Some("abc".into()),
+        project: Some("cli-go".into()),
+        name: "bun test".into(),
+        kind: Kind::Test,
+        state: "succeeded".into(),
+        exit_code: Some(0),
+        created_at: "2026-12-26T08:00:00Z".into(),
+        updated_at: "2026-12-26T08:00:30Z".into(),
+        queue_seconds: None,
+        sync_seconds: None,
+        execution_seconds: None,
+        from_worker: true,
+    };
+    let ours = RelayJob {
+        project: Some("cli".into()),
+        execution_seconds: Some(20.0),
+        from_worker: false,
+        ..theirs.clone()
+    };
+    let mut client = Client::connect(&database.url, NoTls).unwrap();
+    for (relay, project, seconds) in [
+        (&theirs, "cli-go", 30.0),
+        (&ours, "cli", 20.0),
+        (&theirs, "cli", 20.0),
+    ] {
+        store
+            .write(&Batch {
+                relay_jobs: vec![relay.clone()],
+                ..Batch::default()
+            })
+            .unwrap();
+        let row = client
+            .query_one("SELECT project, execution_seconds FROM relay_jobs", &[])
+            .unwrap();
+        assert_eq!((row.get(0), row.get(1)), (project, seconds));
+    }
 }
 
 #[test]

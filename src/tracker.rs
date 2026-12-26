@@ -8,6 +8,7 @@ use crate::{
     events::{Event, Usage},
     project::{Location, relative_target, session_project},
 };
+use rustix::time::{ClockId, Timespec, clock_gettime};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -27,6 +28,38 @@ pub struct Session {
     pub agent: Option<String>,
     pub session: Option<String>,
     pub thread: Option<String>,
+}
+
+impl Session {
+    /// Reads the variables coding agents set, from entries separated by null characters.
+    pub fn from_environment(text: &str) -> Self {
+        let value = |name: &str| {
+            text.split('\0')
+                .find_map(|entry| entry.strip_prefix(name)?.strip_prefix('='))
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        let thread = value("T3CODE_THREAD_ID");
+        if let Some(session) = value("CODEX_SESSION_ID").or_else(|| value("CODEX_THREAD_ID")) {
+            Session {
+                agent: Some("codex".into()),
+                session: Some(session),
+                thread,
+            }
+        } else if value("CLAUDECODE").is_some() {
+            Session {
+                agent: Some("claude".into()),
+                session: value("CLAUDE_CODE_SESSION_ID"),
+                thread,
+            }
+        } else {
+            Session {
+                agent: value("AI_AGENT"),
+                session: None,
+                thread,
+            }
+        }
+    }
 }
 
 /// What a process says about itself while it runs.
@@ -109,6 +142,17 @@ pub struct Now {
     pub nanos: u64,
 }
 
+impl Now {
+    pub fn read() -> Self {
+        let seconds = |time: Timespec| time.tv_sec as f64 + time.tv_nsec as f64 / 1e9;
+        let monotonic = clock_gettime(ClockId::Monotonic);
+        Self {
+            wall_seconds: seconds(clock_gettime(ClockId::Realtime)),
+            nanos: monotonic.tv_sec as u64 * 1_000_000_000 + monotonic.tv_nsec as u64,
+        }
+    }
+}
+
 pub struct Tracker<P> {
     host: String,
     boot: String,
@@ -148,6 +192,7 @@ impl<P: Processes> Tracker<P> {
                 status,
                 at_nanos,
             } => self.exit(process, exit_code(status), at_nanos),
+            Event::Vanish { process, at_nanos } => self.vanish(process, at_nanos),
             Event::Usage(usage) => self.charge(usage),
         }
     }
@@ -286,6 +331,13 @@ impl<P: Processes> Tracker<P> {
         }
     }
 
+    fn vanish(&mut self, process: u32, at_nanos: u64) {
+        if let Some(tracked) = self.jobs.get_mut(&process) {
+            tracked.job.complete = false;
+        }
+        self.exit(process, UNKNOWN_EXIT, at_nanos);
+    }
+
     fn charge(&mut self, usage: Usage) {
         let Some(member) = self.members.get_mut(&usage.process) else {
             return;
@@ -385,10 +437,7 @@ impl<P: Processes> Tracker<P> {
             .filter(|process| !self.exited.iter().any(|(exited, _)| exited == process))
             .collect();
         for process in gone {
-            if let Some(tracked) = self.jobs.get_mut(&process) {
-                tracked.job.complete = false;
-            }
-            self.exit(process, UNKNOWN_EXIT, now.nanos);
+            self.vanish(process, now.nanos);
         }
         if lost {
             for tracked in self.jobs.values_mut() {

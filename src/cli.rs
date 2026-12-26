@@ -107,7 +107,7 @@ pub fn definition() -> Command {
                 .about("Record jobs on this machine")
                 .subcommand_required(true)
                 .subcommand(
-                    Command::new("serve").about("Record until stopped; needs Linux and root"),
+                    Command::new("serve").about("Record until stopped; needs root on Linux"),
                 ),
         )
 }
@@ -251,7 +251,7 @@ fn dispatch(matches: &ArgMatches, mode: Mode, output: &mut dyn Write) -> Outcome
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn serve(config: &Config) -> Outcome {
     use signal_hook::consts::{SIGINT, SIGTERM};
     use std::sync::{Arc, atomic::AtomicBool};
@@ -262,7 +262,7 @@ fn serve(config: &Config) -> Outcome {
     Ok(crate::recorder::serve(config, &stop)?)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn serve(_: &Config) -> Outcome {
     Err("recording needs Linux; jobs on this machine are recorded when relay-jobs runs them".into())
 }

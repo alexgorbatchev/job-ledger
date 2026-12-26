@@ -152,6 +152,7 @@ pub fn name_from_path(path: &Path) -> Option<String> {
     let holder: PathBuf = std::iter::once("/")
         .chain(parts[..=at].iter().copied())
         .collect();
+    let holder = here(holder);
     if holder.join(name).is_dir() && parts[at] != "repos" {
         return Some(name.to_owned());
     }
@@ -171,6 +172,19 @@ pub fn name_from_path(path: &Path) -> Option<String> {
         };
         head = shorter;
     }
+}
+
+/// The same directory on this machine, when `path` comes from one that keeps home
+/// directories elsewhere.
+fn here(path: PathBuf) -> PathBuf {
+    if path.is_dir() {
+        return path;
+    }
+    [("/Users", "/home"), ("/home", "/Users")]
+        .iter()
+        .filter_map(|(theirs, ours)| Some(Path::new(ours).join(path.strip_prefix(theirs).ok()?)))
+        .find(|candidate| candidate.is_dir())
+        .unwrap_or(path)
 }
 
 /// The one repository of every checkout in `holder` named `prefix-…`, if any of them is a

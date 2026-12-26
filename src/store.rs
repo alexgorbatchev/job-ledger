@@ -126,16 +126,27 @@ ON CONFLICT (id) DO UPDATE SET seconds = excluded.seconds, cpu_seconds = exclude
 WHERE jobs.running";
 
 const ADD_RELAY_JOBS: &str = "
-INSERT INTO relay_jobs
-SELECT * FROM jsonb_to_recordset($1::text::jsonb) AS new(id text, worker text, workspace text,
+INSERT INTO relay_jobs (id, worker, workspace, project, name, kind, state, exit_code, created_at,
+    updated_at, queue_seconds, sync_seconds, execution_seconds, from_worker)
+SELECT id, worker, workspace, project, name, kind, state, exit_code, created_at, updated_at,
+    queue_seconds, sync_seconds,
+    -- A worker keeps no timings, only when its part began and when it ended.
+    CASE WHEN from_worker AND exit_code IS NOT NULL
+        THEN extract(epoch FROM updated_at - created_at) ELSE execution_seconds END,
+    from_worker
+FROM jsonb_to_recordset($1::text::jsonb) AS new(id text, worker text, workspace text,
     project text, name text, kind text, state text, exit_code integer, created_at timestamptz,
     updated_at timestamptz, queue_seconds double precision, sync_seconds double precision,
-    execution_seconds double precision)
+    execution_seconds double precision, from_worker boolean)
 ON CONFLICT (id) DO UPDATE SET worker = excluded.worker, workspace = excluded.workspace,
-    project = coalesce(relay_jobs.project, excluded.project), state = excluded.state,
-    exit_code = excluded.exit_code, updated_at = excluded.updated_at,
-    queue_seconds = excluded.queue_seconds, sync_seconds = excluded.sync_seconds,
-    execution_seconds = excluded.execution_seconds";
+    project = CASE WHEN relay_jobs.from_worker AND NOT excluded.from_worker
+        THEN coalesce(excluded.project, relay_jobs.project)
+        ELSE coalesce(relay_jobs.project, excluded.project) END,
+    state = excluded.state, exit_code = excluded.exit_code, created_at = excluded.created_at,
+    updated_at = excluded.updated_at, queue_seconds = excluded.queue_seconds,
+    sync_seconds = excluded.sync_seconds, execution_seconds = excluded.execution_seconds,
+    from_worker = excluded.from_worker
+WHERE relay_jobs.from_worker OR NOT excluded.from_worker";
 
 const ADD_FILESYSTEMS: &str = "
 INSERT INTO filesystems
