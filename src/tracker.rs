@@ -12,6 +12,7 @@ use rustix::time::{ClockId, Timespec, clock_gettime};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -98,6 +99,10 @@ pub trait Processes {
     fn cpu_micros(&self, process: u32) -> Option<u64>;
     /// When the process started, in a unit that only has to be the same at every call.
     fn started(&self, process: u32) -> Option<u64>;
+    /// Whether the process runs in a container on this machine.
+    fn contained(&self, _process: u32) -> bool {
+        false
+    }
 }
 
 /// A process that was there before the recorder.
@@ -141,6 +146,8 @@ pub struct Job {
 
 struct Tracked {
     job: Job,
+    /// The checkout the job runs in, as this machine sees it.
+    root: PathBuf,
     parent: Option<u32>,
     started_nanos: u64,
     ended: Option<u64>,
@@ -281,14 +288,29 @@ impl<P: Processes> Tracker<P> {
         else {
             return;
         };
-        let parent = self.members.get(&process).map(|member| member.job);
+        let mut parent = self.members.get(&process).map(|member| member.job);
+        let mut context = None;
+        if parent.is_none() && self.processes.contained(process) {
+            let (location, _) = context.insert(self.processes.context(process));
+            parent = self.container_client(&location.root);
+            if let Some(job) = parent {
+                self.join(process, job);
+            }
+        }
         let around = parent.and_then(|parent| self.jobs.get(&parent));
         // `npx tsc` and the `tsc` it starts are one job, and so are `bun test` and its workers.
         if around.is_some_and(|around| around.job.name == name) {
             return;
         }
         let parent_id = around.map(|around| around.job.id.clone());
-        let (mut location, session) = self.processes.context(process);
+        let (mut location, mut session) =
+            context.unwrap_or_else(|| self.processes.context(process));
+        // Containers and cleaned environments do not say for whom they run.
+        if session == Session::default()
+            && let Some(around) = around
+        {
+            session.clone_from(&around.job.session);
+        }
         let target = target.and_then(|target| relative_target(&target, &location.root));
         // Tests that work in a temporary directory belong to the project testing there.
         if location.project.is_none()
@@ -331,6 +353,7 @@ impl<P: Processes> Tracker<P> {
                     exit_code: None,
                     complete: true,
                 },
+                root: location.root,
                 parent,
                 started_nanos: at_nanos,
                 ended: None,
@@ -338,6 +361,31 @@ impl<P: Processes> Tracker<P> {
             },
         );
         self.members.entry(process).or_default().job = process;
+    }
+
+    /// The job that runs a container in this checkout. The container's processes belong to
+    /// the container service, so only the client that waits for them tells whose they are.
+    fn container_client(&self, root: &Path) -> Option<u32> {
+        if root.as_os_str().is_empty() {
+            return None;
+        }
+        self.members
+            .iter()
+            .filter(|(_, member)| {
+                self.lineage(member.job)
+                    .iter()
+                    .any(|job| self.jobs.get(job).is_some_and(|job| job.root == root))
+            })
+            .filter(|(process, _)| {
+                let arguments = self.processes.arguments(**process);
+                arguments.first().is_some_and(|program| {
+                    let name = program.rsplit('/').next().unwrap_or_default();
+                    ["docker", "docker-compose", "podman"].contains(&name)
+                })
+            })
+            // The newest one, when several containers use the checkout.
+            .max_by_key(|(process, _)| self.processes.started(**process))
+            .map(|(_, member)| member.job)
     }
 
     fn exit(&mut self, process: u32, code: i32, at_nanos: u64) {
@@ -513,7 +561,10 @@ mod tests {
                     root: "/w".into(),
                     ..Location::default()
                 },
-                Session::default(),
+                Session {
+                    agent: (process == 10).then(|| "claude".into()),
+                    ..Session::default()
+                },
             )
         }
         fn cpu_micros(&self, process: u32) -> Option<u64> {
@@ -521,6 +572,9 @@ mod tests {
         }
         fn started(&self, process: u32) -> Option<u64> {
             Some(u64::from(process) * 7)
+        }
+        fn contained(&self, process: u32) -> bool {
+            (50..60).contains(&process)
         }
     }
 
@@ -640,6 +694,60 @@ mod tests {
         let jobs = tracker.finished(at(9));
         assert_eq!(jobs.len(), 1);
         assert_eq!((jobs[0].cpu_seconds, jobs[0].processes), (3.0, 2));
+    }
+
+    #[test]
+    fn counts_a_container_toward_the_job_whose_client_waits_for_it() {
+        let mut tracker = tracker(&[
+            (10, "just check"),
+            (11, "bun scripts/gate.ts"),
+            (12, "/usr/bin/docker run --rm image bun scripts/gate.ts"),
+            (20, "bun lint"),
+            (50, "bun scripts/gate.ts"),
+            (52, "bun test"),
+            (54, "cargo test"),
+        ]);
+        play(
+            &mut tracker,
+            &[
+                exec(20, 0),
+                exec(10, 1),
+                fork(10, 11),
+                exec(11, 1),
+                fork(11, 12),
+                exec(12, 1),
+                exec(50, 2), // the same command inside is not another job
+                fork(50, 51),
+                fork(50, 52),
+                exec(52, 3),
+                used(51, 4, 1),
+                used(52, 2, 1),
+                exit(51, 0, 9),
+                exit(52, 0, 9),
+                exit(50, 0, 9),
+                exit(12, 0, 9),
+                exit(11, 0, 9),
+                exit(10, 0, 9),
+            ],
+            at(9),
+        );
+        // The client is gone, so nobody waits for this one.
+        let jobs = tracker.finished(at(20));
+        play(&mut tracker, &[exec(54, 21), exit(54, 0, 25)], at(25));
+        let alone = tracker.finished(at(30));
+        assert_eq!((alone.len(), &alone[0].parent), (1, &None));
+
+        assert_eq!(jobs.len(), 3);
+        let (check, test) = (named(&jobs, "just check"), named(&jobs, "bun test"));
+        let gate = jobs
+            .iter()
+            .find(|job| Some(&job.id) == test.parent.as_ref())
+            .unwrap();
+        assert_eq!((gate.cpu_seconds, test.cpu_seconds), (6.0, 2.0));
+        assert_eq!((check.cpu_seconds, check.processes), (6.0, 6));
+        assert_eq!(gate.parent.as_ref(), Some(&check.id));
+        assert_eq!(test.session.agent.as_deref(), Some("claude"));
+        assert_eq!(alone[0].session, Session::default());
     }
 
     #[test]

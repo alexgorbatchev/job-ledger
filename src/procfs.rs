@@ -91,8 +91,7 @@ impl ProcFs {
     /// The working directory as this machine sees it, also for processes in containers.
     fn directory(&self, process: u32) -> Option<PathBuf> {
         let directory = fs::read_link(self.file(process, "cwd")).ok()?;
-        let namespace = |of: PathBuf| fs::read_link(of).ok();
-        if namespace(self.file(process, "ns/mnt")) == namespace(self.root.join("self/ns/mnt")) {
+        if !self.contained(process) {
             return Some(directory);
         }
         let theirs = fs::read_to_string(self.file(process, "mountinfo")).ok()?;
@@ -129,6 +128,11 @@ impl Processes for ProcFs {
 
     fn started(&self, process: u32) -> Option<u64> {
         self.stat(process)?.get(STARTED).copied()
+    }
+
+    fn contained(&self, process: u32) -> bool {
+        let namespace = |of: PathBuf| fs::read_link(of).ok();
+        namespace(self.file(process, "ns/mnt")) != namespace(self.root.join("self/ns/mnt"))
     }
 }
 
