@@ -81,12 +81,13 @@ impl Drop for Recorder {
 }
 
 /// A script named like a tool, so no toolchain is needed: it burns CPU, writes a file
-/// and fails.
+/// and fails. It outlasts the second below which a job nested in another, here in
+/// `cargo test`, is dropped.
 fn burn(project: &Path) {
     let tool = project.join("vitest");
     fs::write(
         &tool,
-        "i=0; while [ $i -lt 1500000 ]; do i=$((i+1)); done\n(head -c 8000000 /dev/zero > out; sync out)\nexit 3\n",
+        "sleep 1; i=0; while [ $i -lt 1500000 ]; do i=$((i+1)); done\n(head -c 8000000 /dev/zero > out; sync out)\nexit 3\n",
     )
     .unwrap();
     // The name a process was started with is what counts.
@@ -175,10 +176,16 @@ fn records_a_real_job() {
         if let Some(run) = find(&database.url, "ledger-probe") {
             break run;
         }
-        assert!(
-            Instant::now() < deadline,
-            "the job never reached the database"
-        );
+        if Instant::now() >= deadline {
+            let listing = sudo(&["ls", "-la", temp.path().join("spool").to_str().unwrap()])
+                .output()
+                .unwrap();
+            panic!(
+                "the job never reached the database\nfirst: {log}\nsecond: {}\n{}",
+                recorder.stop(),
+                String::from_utf8_lossy(&listing.stdout)
+            );
+        }
         sleep(Duration::from_millis(250));
     };
     recorder.stop();
