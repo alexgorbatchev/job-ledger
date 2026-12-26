@@ -59,6 +59,8 @@ pub fn serve(config: &Config, stop: &AtomicBool) -> io::Result<()> {
         import_failed: false,
         added,
     };
+    // The kernel already reports events, so nothing starts unseen in between.
+    recorder.tracker.adopt(recorder.alive.running()?, now());
     let mut result = Ok(());
     while !stop.load(Ordering::Relaxed) && !shipper.is_finished() {
         result = kernel

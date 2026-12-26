@@ -146,9 +146,17 @@ fn records_a_real_job() {
 
     // Without a database the job waits on disk.
     write("postgres://nobody@127.0.0.1:1/none");
+    let earlier = temp.path().join("repos/ledger-earlier");
+    fs::create_dir_all(&earlier).unwrap();
+    let mut running = Command::new("bash")
+        .args(["-c", "exec -a vitest sleep 3"])
+        .current_dir(&earlier)
+        .spawn()
+        .unwrap();
     let recorder = Recorder::start(&config);
     sleep(Duration::from_secs(2));
     burn(&project);
+    running.wait().unwrap();
     sleep(Duration::from_secs(4));
     let log = recorder.stop();
     assert!(
@@ -194,6 +202,14 @@ fn records_a_real_job() {
         .unwrap()
         .get(0);
     assert!((8_000_000..20_000_000).contains(&written), "{written}");
+    let adopted = client
+        .query_one(
+            "SELECT complete, seconds FROM jobs WHERE project = 'ledger-earlier'",
+            &[],
+        )
+        .unwrap();
+    let (complete, seconds): (bool, f64) = (adopted.get(0), adopted.get(1));
+    assert!(!complete && (2.5..4.5).contains(&seconds), "{seconds}");
     let other: i64 = client
         .query_one("SELECT (SELECT count(*) FROM relay_jobs) + (SELECT count(DISTINCT mount) FROM filesystems)", &[])
         .unwrap()

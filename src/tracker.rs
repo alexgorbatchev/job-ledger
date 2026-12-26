@@ -6,7 +6,7 @@
 use crate::{
     command::{Command, Kind, recognize},
     events::{Event, Usage},
-    project::Location,
+    project::{Location, relative_target},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -41,6 +41,18 @@ pub trait Processes {
     fn context(&self, process: u32) -> (Location, Session);
     /// CPU time a running process has used so far, its finished threads included.
     fn cpu_micros(&self, process: u32) -> Option<u64>;
+    /// When the process started, in a unit that only has to be the same at every call.
+    fn started(&self, process: u32) -> Option<u64>;
+}
+
+/// A process that was there before the recorder.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Running {
+    pub process: u32,
+    pub parent: u32,
+    pub age: Duration,
+    /// CPU time of the processes below it that have already ended.
+    pub ended_micros: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -120,7 +132,10 @@ impl<P: Processes> Tracker<P> {
     pub fn apply(&mut self, event: Event, now: Now) {
         match event {
             Event::Fork { parent, child } => {
-                if let Some(job) = self.members.get(&parent).map(|member| member.job) {
+                // An adopted job's own fork can still be waiting in the socket.
+                if !self.jobs.contains_key(&child)
+                    && let Some(job) = self.members.get(&parent).map(|member| member.job)
+                {
                     self.join(child, job);
                 }
             }
@@ -131,6 +146,34 @@ impl<P: Processes> Tracker<P> {
                 at_nanos,
             } => self.exit(process, exit_code(status), at_nanos),
             Event::Usage(usage) => self.charge(usage),
+        }
+    }
+
+    /// Takes over jobs that were running before the recorder. Part of their use is
+    /// unknown, so they are marked incomplete.
+    pub fn adopt(&mut self, mut running: Vec<Running>, now: Now) {
+        running.sort_by_key(|found| (std::cmp::Reverse(found.age), found.process));
+        for found in running {
+            let process = found.process;
+            if self.members.contains_key(&process) {
+                continue;
+            }
+            if let Some(job) = self.members.get(&found.parent).map(|member| member.job) {
+                self.join(process, job);
+            }
+            let started = now.nanos.saturating_sub(found.age.as_nanos() as u64);
+            self.start(process, started, now);
+            if let Some(tracked) = self.jobs.get_mut(&process) {
+                tracked.job.complete = false;
+            }
+            let Some(job) = self.members.get(&process).map(|member| member.job) else {
+                continue;
+            };
+            for job in self.lineage(job) {
+                if let Some(tracked) = self.jobs.get_mut(&job) {
+                    tracked.cpu_micros += found.ended_micros;
+                }
+            }
         }
     }
 
@@ -173,18 +216,30 @@ impl<P: Processes> Tracker<P> {
         };
         let parent = self.members.get(&process).map(|member| member.job);
         let around = parent.and_then(|parent| self.jobs.get(&parent));
+        let (mut location, session) = self.processes.context(process);
+        let target = target.and_then(|target| relative_target(&target, &location.root));
         // `npx tsc` and the `tsc` it starts are one job, not two.
         if around.is_some_and(|around| around.job.name == name && around.job.target == target) {
             return;
         }
         let parent_id = around.map(|around| around.job.id.clone());
-        let (location, session) = self.processes.context(process);
+        // Tests that work in a temporary directory belong to the project testing there.
+        if location.project.is_none()
+            && location.workspace.is_none()
+            && let Some(around) = around
+        {
+            location.project.clone_from(&around.job.project);
+            location.workspace.clone_from(&around.job.workspace);
+            location.branch.clone_from(&around.job.branch);
+        }
+        // The same after a restart of the recorder, so an adopted job keeps its record.
+        let started = self.processes.started(process).unwrap_or(at_nanos);
         let age = now.nanos.saturating_sub(at_nanos) as f64 / 1e9;
         self.jobs.insert(
             process,
             Tracked {
                 job: Job {
-                    id: format!("{}-{}-{process}-{at_nanos}", self.host, self.boot),
+                    id: format!("{}-{}-{process}-{started}", self.host, self.boot),
                     parent: parent_id,
                     host: self.host.clone(),
                     name,
@@ -374,10 +429,11 @@ mod tests {
                 .map(|line| line.split(' ').map(str::to_owned).collect())
                 .unwrap_or_default()
         }
-        fn context(&self, _: u32) -> (Location, Session) {
+        fn context(&self, process: u32) -> (Location, Session) {
             (
                 Location {
-                    project: Some("studio".into()),
+                    project: (process < 90).then(|| "studio".into()),
+                    root: "/w".into(),
                     ..Location::default()
                 },
                 Session::default(),
@@ -385,6 +441,9 @@ mod tests {
         }
         fn cpu_micros(&self, process: u32) -> Option<u64> {
             self.cpu.borrow().get(&process).copied()
+        }
+        fn started(&self, process: u32) -> Option<u64> {
+            Some(u64::from(process) * 7)
         }
     }
 
@@ -504,6 +563,71 @@ mod tests {
         let jobs = tracker.finished(at(9));
         assert_eq!(jobs.len(), 1);
         assert_eq!((jobs[0].cpu_seconds, jobs[0].processes), (3.0, 2));
+    }
+
+    #[test]
+    fn takes_over_jobs_that_were_already_running() {
+        let lines = [
+            (10, "just check"),
+            (12, "bun test"),
+            (91, "bun test /w/x/a"),
+        ];
+        let found = |process, parent, seconds, ended_seconds: u64| Running {
+            process,
+            parent,
+            age: Duration::from_secs(seconds),
+            ended_micros: ended_seconds * 1_000_000,
+        };
+        let mut before = tracker(&lines);
+        play(&mut before, &[exec(10, 40)], at(40));
+        let known = before.running(at(100), Duration::ZERO);
+
+        let mut tracker = tracker(&lines);
+        tracker.adopt(
+            vec![
+                found(12, 11, 50, 7),
+                found(11, 10, 55, 2),
+                found(10, 1, 60, 1),
+                found(5, 1, 90, 100),
+            ],
+            at(100),
+        );
+        play(
+            &mut tracker,
+            &[
+                fork(10, 12), // read from the socket after it was adopted
+                fork(12, 91),
+                exec(91, 101),
+                used(91, 1, 1),
+                exit(91, 0, 102),
+                used(12, 3, 1),
+                exit(12, 0, 110),
+                exit(11, 0, 110),
+                exit(10, 0, 110),
+            ],
+            at(101),
+        );
+        let jobs = tracker.finished(at(120));
+        assert_eq!(jobs.len(), 3);
+        let check = named(&jobs, "just check");
+        assert_eq!(check.id, known[0].id);
+        assert_eq!(
+            (check.started_at, check.seconds, check.cpu_seconds),
+            (1_040.0, 70.0, 14.0)
+        );
+        assert!(!check.complete);
+        let inner = jobs.iter().find(|job| job.target.is_some()).unwrap();
+        assert_eq!(inner.target.as_deref(), Some("x/a"));
+        assert_eq!(inner.project.as_deref(), Some("studio"));
+        assert!(inner.complete);
+        let test = jobs
+            .iter()
+            .find(|job| Some(&job.id) == inner.parent.as_ref())
+            .unwrap();
+        assert_eq!(
+            (test.cpu_seconds, &test.parent),
+            (11.0, &Some(check.id.clone()))
+        );
     }
 
     #[test]

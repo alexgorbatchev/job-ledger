@@ -20,7 +20,7 @@
 - **Source:** The recorder listens to the kernel's process connector and taskstats sockets, which needs root. It reads `/proc` to learn a job's command, directory and session. It never touches the jobs.
 - **Privacy:** Only the command's name and its file arguments are stored. Other arguments and the environment are read but never written, because they can hold secrets.
 - **Outages:** Records wait in `/var/lib/job-ledger/spool` while the database is unavailable.
-- **Gaps:** Jobs already running when the recorder starts are not recorded. Work handed to a daemon, such as `docker build`, is not counted. On macOS only relay-jobs records are available.
+- **Gaps:** Jobs already running when the recorder starts are marked incomplete, because part of what they used is unknown. Work handed to a daemon, such as `docker build`, is not counted. On macOS only relay-jobs records are available.
 - **Output:** Results go to stdout, errors to stderr. `AGENT=1` prints tab-separated rows. The exit status is 0, 1 for a failure or 2 for a wrong command line.
 
 # Setup

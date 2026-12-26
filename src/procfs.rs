@@ -2,13 +2,20 @@
 
 use crate::{
     project::{Location, locate},
-    tracker::{Processes, Session},
+    tracker::{Processes, Running, Session},
 };
 use std::{
     collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
+    time::Duration,
 };
+
+/// Positions in `/proc/<process>/stat`, counted from the field after the name.
+const PARENT: usize = 1;
+const USER_TIME: usize = 11;
+const ENDED_USER_TIME: usize = 13;
+const STARTED: usize = 19;
 
 pub struct ProcFs {
     root: PathBuf,
@@ -37,6 +44,44 @@ impl ProcFs {
         Ok(fs::read_dir(&self.root)?
             .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
             .collect())
+    }
+
+    /// Every process there is now.
+    pub fn running(&self) -> io::Result<Vec<Running>> {
+        let uptime = fs::read_to_string(self.root.join("uptime"))?;
+        let uptime: f64 = uptime
+            .split(' ')
+            .next()
+            .and_then(|seconds| seconds.parse().ok())
+            .ok_or_else(|| io::Error::other("read the time since boot"))?;
+        let uptime = Duration::from_secs_f64(uptime);
+        Ok(self
+            .alive()?
+            .into_iter()
+            .filter_map(|process| {
+                let stat = self.stat(process)?;
+                let started = stat.get(STARTED)? * self.micros_per_tick;
+                Some(Running {
+                    process,
+                    parent: u32::try_from(*stat.get(PARENT)?).ok()?,
+                    age: uptime.saturating_sub(Duration::from_micros(started)),
+                    ended_micros: self.time(&stat, ENDED_USER_TIME)?,
+                })
+            })
+            .collect())
+    }
+
+    /// The numbers in a process's `stat` after its name; those that are not counts are 0.
+    fn stat(&self, process: u32) -> Option<Vec<u64>> {
+        let text = fs::read_to_string(self.file(process, "stat")).ok()?;
+        // The program name is in parentheses and can contain spaces.
+        let fields = text.rsplit_once(')')?.1.split_whitespace();
+        Some(fields.map(|field| field.parse().unwrap_or(0)).collect())
+    }
+
+    /// User and system time, which are next to each other, in microseconds.
+    fn time(&self, stat: &[u64], user: usize) -> Option<u64> {
+        Some((stat.get(user)? + stat.get(user + 1)?) * self.micros_per_tick)
     }
 
     /// The working directory as this machine sees it, also for processes in containers.
@@ -102,12 +147,11 @@ impl Processes for ProcFs {
     }
 
     fn cpu_micros(&self, process: u32) -> Option<u64> {
-        let text = fs::read_to_string(self.file(process, "stat")).ok()?;
-        // The program name is in parentheses and can contain spaces.
-        let mut fields = text.rsplit_once(')')?.1.split_whitespace().skip(11);
-        let user: u64 = fields.next()?.parse().ok()?;
-        let system: u64 = fields.next()?.parse().ok()?;
-        Some((user + system) * self.micros_per_tick)
+        self.time(&self.stat(process)?, USER_TIME)
+    }
+
+    fn started(&self, process: u32) -> Option<u64> {
+        self.stat(process)?.get(STARTED).copied()
     }
 }
 
@@ -190,13 +234,24 @@ mod tests {
         fake.write("7/cmdline", "bun\0test\0\0");
         fake.write(
             "7/stat",
-            "7 (a) b) S 1 1 1 0 -1 0 0 0 0 0 150 50 9 9 20 0 1 0",
+            "7 (a) b) S 3 1 1 0 -1 0 0 0 0 0 150 50 9 1 20 0 1 0 9000 8",
         );
+        fake.write("uptime", "100.50 7.0\n");
         fake.write("9x/cmdline", "");
         let proc = fake.proc();
         assert_eq!(proc.arguments(7), ["bun", "test"]);
         assert_eq!(proc.cpu_micros(7), Some(2_000_000));
         assert_eq!(proc.alive().unwrap(), HashSet::from([7]));
+        assert_eq!(proc.started(7), Some(9000));
+        assert_eq!(
+            proc.running().unwrap(),
+            [Running {
+                process: 7,
+                parent: 3,
+                age: Duration::from_millis(10_500),
+                ended_micros: 100_000,
+            }]
+        );
         assert_eq!(proc.boot().unwrap(), "01234567");
         assert!(proc.arguments(8).is_empty() && proc.cpu_micros(8).is_none());
         assert_eq!(proc.context(8), (Location::default(), Session::default()));

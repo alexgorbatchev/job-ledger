@@ -8,6 +8,8 @@ use std::{
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Location {
     pub project: Option<String>,
+    /// The checkout, or the directory itself when it is in none.
+    pub root: PathBuf,
     /// Path inside the checkout; empty at its root.
     pub directory: String,
     pub branch: Option<String>,
@@ -19,6 +21,7 @@ pub struct Location {
 pub fn locate(directory: &Path) -> Location {
     if let Some((workspace, inside)) = relay_workspace(directory) {
         return Location {
+            root: outer(directory, &inside),
             directory: inside,
             workspace: Some(workspace),
             ..Location::default()
@@ -31,6 +34,7 @@ pub fn locate(directory: &Path) -> Location {
         let inside = directory.strip_prefix(root).unwrap_or(Path::new(""));
         return Location {
             project: origin(&git).or_else(|| name_from_path(root)),
+            root: root.to_owned(),
             directory: inside.to_string_lossy().into_owned(),
             branch: branch(&git),
             workspace: None,
@@ -38,8 +42,36 @@ pub fn locate(directory: &Path) -> Location {
     }
     Location {
         project: name_from_path(directory),
+        root: directory.to_owned(),
         ..Location::default()
     }
+}
+
+/// `directory` without its last part, `inside`.
+fn outer(directory: &Path, inside: &str) -> PathBuf {
+    let depth = Path::new(inside).components().count();
+    directory
+        .ancestors()
+        .nth(depth)
+        .unwrap_or(directory)
+        .to_owned()
+}
+
+/// Shortens the files a command was pointed at to paths inside `root`, so the same
+/// command has the same target in every checkout. The root itself is no target.
+pub fn relative_target(target: &str, root: &Path) -> Option<String> {
+    let files: Vec<&str> = target
+        .split(' ')
+        .map(|file| {
+            Path::new(file)
+                .strip_prefix(root)
+                .ok()
+                .and_then(Path::to_str)
+                .unwrap_or(file)
+        })
+        .filter(|file| !file.is_empty())
+        .collect();
+    (!files.is_empty()).then(|| files.join(" "))
 }
 
 fn relay_workspace(directory: &Path) -> Option<(String, String)> {
@@ -148,6 +180,7 @@ mod tests {
                 locate(&temp.path().join("packages/web")),
                 Location {
                     project: Some("studio".into()),
+                    root: temp.path().to_owned(),
                     directory: "packages/web".into(),
                     branch: Some("fix/roof".into()),
                     workspace: None,
@@ -183,6 +216,8 @@ mod tests {
         assert_eq!(found.project, None);
         let root = locate(Path::new("/h/.cache/relay-jobs-worker/workspaces/abc123"));
         assert_eq!(root.directory, "");
+        assert_eq!(found.root, root.root);
+        assert!(root.root.ends_with("workspaces/abc123"));
     }
 
     #[test]
@@ -208,6 +243,20 @@ mod tests {
             locate(&repos.join("studio")).project.as_deref(),
             Some("studio")
         );
-        assert_eq!(locate(Path::new("/nonexistent/x")), Location::default());
+        let nowhere = locate(Path::new("/nonexistent/x"));
+        assert_eq!(
+            (nowhere.project, nowhere.root),
+            (None, "/nonexistent/x".into())
+        );
+    }
+
+    #[test]
+    fn names_targets_the_same_in_every_checkout() {
+        let relative = |target| relative_target(target, Path::new("/w/abc"));
+        assert_eq!(relative("/w/abc"), None);
+        assert_eq!(
+            relative("/w/abc/src/a.test.ts b.test.ts /etc/x +4").as_deref(),
+            Some("src/a.test.ts b.test.ts /etc/x +4")
+        );
     }
 }
