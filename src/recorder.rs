@@ -204,15 +204,16 @@ fn watch_disks(config: &Config, host: &str, stop: &AtomicBool, measured: &Sender
             continue;
         }
         let at = now().wall_seconds;
+        // Growth compares whole passes, so one that is cut short leaves nothing behind.
+        let mut found = Vec::new();
         for mount in &config.filesystems {
             match measure(mount, &areas, host, at, &stopped) {
-                Ok(Some(directories)) => {
-                    let _ = measured.send(directories); // the recorder is gone when this fails
-                }
+                Ok(Some(directories)) => found.extend(directories),
                 Ok(None) => return,
                 Err(error) => eprintln!("cannot measure {}: {error}", mount.display()),
             }
         }
+        let _ = measured.send(found); // the recorder is gone when this fails
         if let Err(error) = fs::write(&stamp, "") {
             eprintln!("disk use is measured once: {error}");
             return;
