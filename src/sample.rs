@@ -38,6 +38,8 @@ pub struct Sampler {
     known: HashMap<u32, Known>,
     /// Reported as ended, with their start, until a look no longer finds them.
     ended: HashMap<u32, u64>,
+    /// When the last look was, on the clock of events.
+    looked: u64,
 }
 
 impl Sampler {
@@ -63,6 +65,7 @@ impl Sampler {
         Self {
             known: known.collect(),
             ended: HashMap::new(),
+            looked: 0,
         }
     }
 
@@ -98,6 +101,7 @@ impl Sampler {
         for look in looks {
             self.compare(look, epoch_micros, nanos, &mut events);
         }
+        self.looked = nanos;
         events
     }
 
@@ -127,7 +131,8 @@ impl Sampler {
                 });
                 events.push(Event::Exec {
                     process,
-                    at_nanos: nanos.saturating_sub(age * 1_000),
+                    // The wall clock runs on while the machine sleeps between two looks.
+                    at_nanos: nanos.saturating_sub(age * 1_000).max(self.looked),
                 });
                 (Look::default(), 0)
             }
@@ -221,6 +226,22 @@ mod tests {
                 _ => 0,
             })
             .sum()
+    }
+
+    #[test]
+    fn leaves_out_the_time_the_machine_slept_after_a_process_started() {
+        let mut sampler = Sampler::new(vec![look(1, 0, 0, 0, 0)]);
+        sampler.look(vec![look(1, 0, 0, 0, 0)], 10 * SECOND, 50_000_000_000);
+        // It started within a second of the last look, and then the lid was closed for an hour.
+        let events = sampler.look(
+            vec![look(1, 0, 0, 0, 0), look(7, 1, 10 * SECOND, 0, 0)],
+            3610 * SECOND,
+            51_000_000_000,
+        );
+        assert!(events.contains(&Event::Exec {
+            process: 7,
+            at_nanos: 50_000_000_000
+        }));
     }
 
     #[test]

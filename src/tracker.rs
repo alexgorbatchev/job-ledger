@@ -161,7 +161,8 @@ struct Member {
     reported_micros: u64,
 }
 
-/// A point in time on both clocks: the wall and the kernel's event timestamps.
+/// A point in time on both clocks: the wall, and the one that stands still while the machine
+/// sleeps. The kernel's event timestamps are on the second.
 #[derive(Clone, Copy, Debug)]
 pub struct Now {
     pub wall_seconds: f64,
@@ -171,10 +172,16 @@ pub struct Now {
 impl Now {
     pub fn read() -> Self {
         let seconds = |time: Timespec| time.tv_sec as f64 + time.tv_nsec as f64 / 1e9;
-        let monotonic = clock_gettime(ClockId::Monotonic);
+        #[cfg(target_os = "macos")]
+        let nanos = crate::macos::awake_nanos();
+        #[cfg(not(target_os = "macos"))]
+        let nanos = {
+            let monotonic = clock_gettime(ClockId::Monotonic);
+            monotonic.tv_sec as u64 * 1_000_000_000 + monotonic.tv_nsec as u64
+        };
         Self {
             wall_seconds: seconds(clock_gettime(ClockId::Realtime)),
-            nanos: monotonic.tv_sec as u64 * 1_000_000_000 + monotonic.tv_nsec as u64,
+            nanos,
         }
     }
 }

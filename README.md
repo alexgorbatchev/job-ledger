@@ -24,7 +24,8 @@
 - **Nesting:** The tests that `just check` starts are a job of their own, and count toward `just check` too. One that lasts less than a second only counts toward the job around it, because tests start commands by the hundred.
 - **Privacy:** Only the command's name and its file arguments are stored. Other arguments and the environment are read but never written, because they can hold secrets.
 - **Disk use:** Four times a day a low-priority pass over `filesystems` measures the directories in `areas`; everything else counts as `other`. Dependencies in `node_modules` and marked build output are reported as rebuildable. A hard-linked file is divided between its links. Copies that share storage on XFS or Btrfs count in full, so the sum can exceed what the disk holds. On macOS only the directories in `areas` are entered, so that no privacy prompt appears, and `other` is the rest of the used space.
-- **Outages:** Records wait in the `spool` directory while the database is unavailable.
+- **Outages:** Records wait in the `spool` directory while the database is out of reach, for example while a laptop travels, and are sent when it is back. There is room for eleven days of constant activity; after that the oldest go first.
+- **Sleep:** Time the machine spends asleep does not count toward a job.
 - **Gaps:** Jobs already running when the recorder starts are marked incomplete, because part of what they used is unknown. Work handed to a daemon, such as `docker build`, is not counted. On Linux a container counts toward the job whose `docker run` waits for it, when it mounts the same checkout; a detached one is a job of its own.
 - **Output:** Results go to stdout, errors to stderr. `AGENT=1` prints tab-separated rows. The exit status is 0, 1 for a failure or 2 for a wrong command line.
 

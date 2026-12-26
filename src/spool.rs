@@ -43,13 +43,16 @@ impl Batch {
     }
 }
 
-/// About two months of a database outage at one batch every ten minutes, or a day of
-/// constant activity. The oldest batches go first.
-const MOST_BATCHES: usize = 10_000;
+/// Eleven days of constant activity without the database, or two months of an idle machine
+/// that is awake, so that a laptop can travel. The oldest batches go first.
+const MOST_BATCHES: usize = 100_000;
+/// Listing that many files takes a while, so only every so many additions count them.
+const COUNT_EVERY: u64 = 100;
 
 pub struct Spool {
     directory: PathBuf,
     next: u64,
+    most: usize,
 }
 
 impl Spool {
@@ -58,6 +61,7 @@ impl Spool {
         let spool = Self {
             directory: directory.to_owned(),
             next: 0,
+            most: MOST_BATCHES,
         };
         let next = spool.waiting()?.last().map_or(0, |(number, _)| number + 1);
         Ok(Self { next, ..spool })
@@ -69,9 +73,15 @@ impl Spool {
         fs::write(&partial, serde_json::to_vec(batch)?)?;
         fs::rename(partial, path)?;
         self.next += 1;
-        let waiting = self.waiting()?;
-        for (_, path) in &waiting[..waiting.len().saturating_sub(MOST_BATCHES)] {
-            fs::remove_file(path)?;
+        if self.next.is_multiple_of(COUNT_EVERY) {
+            let waiting = self.waiting()?;
+            for (_, path) in &waiting[..waiting.len().saturating_sub(self.most)] {
+                match fs::remove_file(path) {
+                    // The database took it in the meantime.
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    result => result?,
+                }
+            }
         }
         Ok(())
     }
@@ -153,12 +163,12 @@ mod tests {
     #[test]
     fn drops_the_oldest_batches_when_full() {
         let temp = tempfile::tempdir().unwrap();
-        for number in 0..MOST_BATCHES {
-            fs::write(temp.path().join(format!("{number:020}.json")), "").unwrap();
-        }
         let mut spool = Spool::open(temp.path()).unwrap();
-        spool.add(&batch(1.0)).unwrap();
+        spool.most = 5;
+        for number in 0..COUNT_EVERY {
+            spool.add(&batch(number as f64)).unwrap();
+        }
         let waiting = spool.waiting().unwrap();
-        assert_eq!((waiting.len(), waiting[0].0), (MOST_BATCHES, 1));
+        assert_eq!((waiting.len(), waiting[0].0), (5, COUNT_EVERY - 5));
     }
 }

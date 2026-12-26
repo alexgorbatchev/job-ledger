@@ -231,6 +231,17 @@ impl Machine {
     }
 }
 
+/// Time since boot without the time asleep, which macOS counts in its monotonic clock.
+pub fn awake_nanos() -> u64 {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `time` is a valid place for the answer.
+    unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut time) };
+    time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
+}
+
 /// The unit of the times in usage reports, which is not a nanosecond on Apple processors.
 #[allow(deprecated)] // the crate it points to would be a dependency for this one call
 fn nanos_per_tick() -> f64 {
