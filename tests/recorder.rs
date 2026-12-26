@@ -1,0 +1,202 @@
+//! Records a real job through the kernel. Needs passwordless sudo, as on CI.
+#![cfg(target_os = "linux")]
+
+mod common;
+
+use common::Database;
+use job_ledger::store::{Filter, Run, Store};
+use postgres::{Client, NoTls};
+use std::{
+    fs,
+    io::Read,
+    path::Path,
+    process::{Child, Command, Stdio},
+    thread::sleep,
+    time::{Duration, Instant},
+};
+
+fn can_sudo() -> bool {
+    let allowed = Command::new("sudo")
+        .args(["-n", "true"])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !allowed {
+        eprintln!("skipped: recording needs passwordless sudo");
+    }
+    allowed
+}
+
+fn sudo(arguments: &[&str]) -> Command {
+    let mut command = Command::new("sudo");
+    command
+        .args(["-n", "--preserve-env=LLVM_PROFILE_FILE"])
+        .args(arguments);
+    command
+}
+
+struct Recorder(Child);
+
+impl Recorder {
+    fn start(config: &Path) -> Self {
+        Self(
+            sudo(&[
+                env!("CARGO_BIN_EXE_job-ledger"),
+                "recorder",
+                "serve",
+                "--config",
+                config.to_str().unwrap(),
+            ])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+        )
+    }
+
+    /// Stops the service the way systemd does and returns what it logged.
+    fn stop(mut self) -> String {
+        // sudo passes the signal on to the command it runs.
+        sudo(&["kill", "-TERM", &self.0.id().to_string()])
+            .status()
+            .unwrap();
+        let mut log = String::new();
+        self.0
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut log)
+            .unwrap();
+        assert!(self.0.wait().unwrap().success(), "{log}");
+        log
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = sudo(&["kill", "-TERM", &self.0.id().to_string()]).status();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+/// A script named like a tool, so no toolchain is needed: it burns CPU, writes a file
+/// and fails.
+fn burn(project: &Path) {
+    let tool = project.join("vitest");
+    fs::write(
+        &tool,
+        "i=0; while [ $i -lt 1500000 ]; do i=$((i+1)); done\n(head -c 8000000 /dev/zero > out; sync out)\nexit 3\n",
+    )
+    .unwrap();
+    // The name a process was started with is what counts.
+    let status = Command::new("bash")
+        .args(["-c", "exec -a vitest sh -s src/slow.test.ts < \"$0\""])
+        .arg(&tool)
+        .current_dir(project)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(3));
+}
+
+fn find(url: &str, project: &str) -> Option<Run> {
+    let filter = Filter {
+        project: Some(project.into()),
+        since_seconds: 600.0,
+        limit: 5,
+        name: None,
+    };
+    Store::connect(url)
+        .ok()?
+        .runs(&filter)
+        .ok()?
+        .into_iter()
+        .next()
+}
+
+#[test]
+fn records_a_real_job() {
+    let Some(database) = Database::new("recorder") else {
+        return;
+    };
+    if !can_sudo() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("repos/ledger-probe");
+    fs::create_dir_all(&project).unwrap();
+    let relay = temp.path().join("relay");
+    fs::create_dir_all(relay.join("jobs/r1")).unwrap();
+    fs::write(
+        relay.join("jobs/r1/record.json"),
+        r#"{"id":"r1","spec":{"command":["just","check"]},"state":"succeeded","created":"2026-12-26T08:04:08Z","updated":"2026-12-26T08:05:08Z","exit_code":0}"#,
+    )
+    .unwrap();
+    let config = temp.path().join("config.toml");
+    let write = |url: &str| {
+        fs::write(
+            &config,
+            format!(
+                "database = {url:?}\nhost = \"probe\"\nspool = {:?}\nrelay_jobs = {relay:?}\nfilesystems = [\"/\", \"/nonexistent\"]\n",
+                temp.path().join("spool")
+            ),
+        )
+        .unwrap();
+    };
+
+    // Without a database the job waits on disk.
+    write("postgres://nobody@127.0.0.1:1/none");
+    let recorder = Recorder::start(&config);
+    sleep(Duration::from_secs(2));
+    burn(&project);
+    sleep(Duration::from_secs(4));
+    let log = recorder.stop();
+    assert!(
+        log.contains("recording jobs on probe") && log.contains("records wait on disk"),
+        "{log}"
+    );
+
+    // The next start delivers it.
+    write(&database.url);
+    let recorder = Recorder::start(&config);
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let run = loop {
+        if let Some(run) = find(&database.url, "ledger-probe") {
+            break run;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the job never reached the database"
+        );
+        sleep(Duration::from_millis(250));
+    };
+    recorder.stop();
+    sudo(&["rm", "-rf", temp.path().join("spool").to_str().unwrap()])
+        .status()
+        .unwrap();
+
+    assert_eq!(
+        (run.host.as_str(), run.name.as_str(), run.exit_code),
+        ("probe", "vitest", Some(3))
+    );
+    assert_eq!(run.target.as_deref(), Some("src/slow.test.ts"));
+    assert!(
+        run.cpu_seconds > 0.05 && run.cpu_seconds <= run.seconds * 4.0,
+        "{run:?}"
+    );
+    assert!(run.peak_rss_bytes > 500_000, "{run:?}");
+    let mut client = Client::connect(&database.url, NoTls).unwrap();
+    let written: i64 = client
+        .query_one(
+            "SELECT written_bytes FROM jobs WHERE host = 'probe' AND exit_code = 3",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert!((8_000_000..20_000_000).contains(&written), "{written}");
+    let other: i64 = client
+        .query_one("SELECT (SELECT count(*) FROM relay_jobs) + (SELECT count(DISTINCT mount) FROM filesystems)", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(other, 2);
+}

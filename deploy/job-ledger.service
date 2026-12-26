@@ -1,0 +1,21 @@
+[Unit]
+Description=Record what development jobs cost
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/job-ledger recorder serve --config /etc/job-ledger.toml
+Restart=always
+RestartSec=5
+StateDirectory=job-ledger
+StateDirectoryMode=0700
+# A burst of builds must not delay reading events, or the kernel drops them.
+Nice=-5
+MemoryMax=512M
+# Usage reports need CAP_NET_ADMIN; other users' processes need the two others.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+# No file system sandboxing: it needs a mount namespace, and job paths are read in this one.
+
+[Install]
+WantedBy=multi-user.target

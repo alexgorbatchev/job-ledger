@@ -1,0 +1,76 @@
+`job-ledger` records what tests, checks and builds cost in time, CPU, memory and disk, on every machine you develop on. It is for people who run many projects at once, often through coding agents, and need to see which job is eating the machine.
+
+# What It Does
+
+- **Records without wrappers:** Reads the usage the Linux kernel reports for each process, so jobs are measured however they were started, in containers too.
+- **Adds up whole jobs:** Counts everything a command started toward it. `just check` includes the tests, compilers and browsers below it, and each of those is recorded as well.
+- **Names the source:** Stores the project, branch, test files and coding-agent session behind each job.
+- **Covers other machines:** Imports the job records of a [relay-jobs](https://github.com/alexgorbatchev/relay-jobs-cli) coordinator.
+- **Answers questions:** Ranks projects, commands or test files by CPU time, for people and for agents.
+
+# How It Works
+
+- Run the recorder as a service on each Linux machine, with one Postgres database for all of them.
+- Work as usual. Tests, checks, builds and `just` recipes are recognized by their command line.
+- Finished jobs reach the database within seconds. Jobs that keep running, such as development servers, are updated every minute.
+- Ask `job-ledger job cost` what is expensive, or point a dashboard at the `runs` view.
+
+# How it Really Works
+
+- **Source:** The recorder listens to the kernel's process connector and taskstats sockets, which needs root. It reads `/proc` to learn a job's command, directory and session. It never touches the jobs.
+- **Privacy:** Only the command's name and its file arguments are stored. Other arguments and the environment are read but never written, because they can hold secrets.
+- **Outages:** Records wait in `/var/lib/job-ledger/spool` while the database is unavailable.
+- **Gaps:** Jobs already running when the recorder starts are not recorded. Work handed to a daemon, such as `docker build`, is not counted. On macOS only relay-jobs records are available.
+- **Output:** Results go to stdout, errors to stderr. `AGENT=1` prints tab-separated rows. The exit status is 0, 1 for a failure or 2 for a wrong command line.
+
+# Setup
+
+- [Postgres](https://www.postgresql.org/) 16 or newer holds the records. The recorder creates its tables.
+- `/etc/job-ledger.toml` configures the recorder. `~/.config/job-ledger/job-ledger.toml` can give your own account a read-only connection; it needs only `database`.
+
+```toml
+database = "postgres://user:password@host/job_ledger"
+host = "build-1"                                  # default: the host name
+spool = "/var/lib/job-ledger/spool"               # default
+relay_jobs = "/home/me/.local/state/relay-jobs"   # default: no import
+filesystems = ["/"]                               # default; free space is recorded
+retention_days = 400                              # default
+```
+
+# Quick Start
+
+```sh
+sudo job-ledger recorder serve
+job-ledger job cost --by project --since 1d
+job-ledger job cost --project my-app --command "bun test" --by target
+job-ledger job list --project my-app --limit 5
+```
+
+Sample Output (`AGENT=1 job-ledger job cost`):
+
+```text
+command	runs	failed	median	p95	cpu	peak_memory	written
+bun test	4	2	90s	90s	12m	2.0GB	20MB
+```
+
+# Options & Flags
+
+| Flag | Short | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--config <path>` | | `~/.config/job-ledger/job-ledger.toml`, else `/etc/job-ledger.toml` | Configuration file |
+| `--help` | `-h` | | Print help |
+| `--version` | `-V` | | Print the version |
+
+`job-ledger job cost` and `job-ledger job list`:
+
+| Flag | Short | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--by <key>` | | `command` | `job cost` only: add up by `command`, `project` or `target` |
+| `--project <name>` | | all | Only this project |
+| `--command <name>` | | all | Only this command, such as `"just check"` |
+| `--since <span>` | | `7d` | How far back to look: a number and `m`, `h`, `d` or `w` |
+| `--limit <n>` | | `20` | Most rows to print, up to 1000 |
+
+# License
+
+[MIT](LICENSE)

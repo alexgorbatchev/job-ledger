@@ -1,0 +1,370 @@
+//! The command line.
+
+use crate::{
+    config::Config,
+    store::{Cost, Filter, Group, Run, Store},
+};
+use cli_command_kit::{
+    HelpOptions, Mode, SkillSource, Spec, TechCatalog, TechInfo,
+    clap::{Arg, ArgMatches, Command, builder::PossibleValuesParser, value_parser},
+    setup, write_completion, write_skill,
+};
+use comfy_table::{CellAlignment, ContentArrangement, Table, presets::UTF8_FULL_CONDENSED};
+use std::{error::Error, ffi::OsString, io::Write, path::PathBuf};
+
+const NAME: &str = "job-ledger";
+type Outcome = Result<(), Box<dyn Error>>;
+
+pub fn definition() -> Command {
+    let config = Arg::new("config")
+        .long("config")
+        .global(true)
+        .value_parser(value_parser!(PathBuf))
+        .help("Configuration file; default ~/.config/job-ledger/job-ledger.toml when it exists, else /etc/job-ledger.toml");
+    let filters = |command: Command, limit: &'static str| {
+        command
+            .arg(
+                Arg::new("project")
+                    .long("project")
+                    .help("Only this project"),
+            )
+            .arg(
+                Arg::new("command")
+                    .long("command")
+                    .help("Only this command, such as \"just check\""),
+            )
+            .arg(
+                Arg::new("since")
+                    .long("since")
+                    .default_value("7d")
+                    .value_parser(since)
+                    .help("How far back to look: a number and m, h, d or w"),
+            )
+            .arg(
+                Arg::new("limit")
+                    .long("limit")
+                    .default_value(limit)
+                    .value_parser(value_parser!(i64).range(1..=1_000))
+                    .help("Most rows to print"),
+            )
+    };
+    Command::new(NAME)
+        .version(env!("CARGO_PKG_VERSION"))
+        .about("Show what tests, checks and builds cost in time, CPU, memory and disk")
+        .subcommand_required(true)
+        .arg(config)
+        .subcommand(
+            Command::new("job")
+                .about("Look at recorded jobs")
+                .subcommand_required(true)
+                .subcommand(filters(
+                    Command::new("cost")
+                        .about("Add up jobs, most CPU time first")
+                        .arg(
+                            Arg::new("by")
+                                .long("by")
+                                .default_value("command")
+                                .value_parser(PossibleValuesParser::new([
+                                    "command", "project", "target",
+                                ]))
+                                .help("What to add up"),
+                        ),
+                    "20",
+                ))
+                .subcommand(filters(
+                    Command::new("list").about("List jobs, newest first"),
+                    "20",
+                )),
+        )
+        .subcommand(
+            Command::new("recorder")
+                .about("Record jobs on this machine")
+                .subcommand_required(true)
+                .subcommand(
+                    Command::new("serve").about("Record until stopped; needs Linux and root"),
+                ),
+        )
+}
+
+pub fn help_options() -> Result<HelpOptions, Box<dyn Error>> {
+    Ok(HelpOptions {
+        skill: Some(SkillSource::new("alexgorbatchev/job-ledger", "main")?),
+        catalog: TechCatalog::from([(
+            NAME.to_owned(),
+            TechInfo {
+                env: vec![Spec {
+                    name: "AGENT".into(),
+                    description: "1, true or yes selects compact tab-separated output".into(),
+                }],
+                ..TechInfo::default()
+            },
+        )]),
+        ..HelpOptions::default()
+    })
+}
+
+fn since(text: &str) -> Result<f64, String> {
+    let wrong = || format!("{text:?} is not a number followed by m, h, d or w");
+    let unit = text.chars().last().ok_or_else(wrong)?;
+    let seconds = match unit {
+        'm' => 60.0,
+        'h' => 3_600.0,
+        'd' => 86_400.0,
+        'w' => 604_800.0,
+        _ => return Err(wrong()),
+    };
+    let count: u32 = text[..text.len() - 1].parse().map_err(|_| wrong())?;
+    Ok(f64::from(count) * seconds)
+}
+
+/// Runs a command line and returns its exit status.
+pub fn run(
+    arguments: impl IntoIterator<Item = OsString>,
+    mode: Mode,
+    mut output: &mut dyn Write,
+    errors: &mut dyn Write,
+) -> i32 {
+    let failure = |error: &dyn std::fmt::Display, errors: &mut dyn Write| {
+        let tag = if mode == Mode::Agent {
+            "ERR:"
+        } else {
+            "[ERROR]"
+        };
+        let _ = writeln!(
+            errors,
+            "{tag} {}",
+            cli_command_kit::display_message(&error.to_string())
+        );
+        1
+    };
+    let options = match help_options() {
+        Ok(options) => options,
+        Err(error) => return failure(&error, errors),
+    };
+    let mut root = match setup(definition(), mode, &options) {
+        Ok(root) => root,
+        Err(error) => return failure(&error, errors),
+    };
+    let matches = match root.try_get_matches_from_mut(arguments) {
+        Ok(matches) => matches,
+        Err(error) if !error.use_stderr() => {
+            return i32::from(write!(output, "{error}").is_err());
+        }
+        Err(error) => {
+            let _ = write!(errors, "{error}");
+            return 2;
+        }
+    };
+    let result = (|| -> Outcome {
+        if write_completion(&root, &matches, &mut output)?
+            || write_skill(&root, &matches, &options, &mut output)?
+        {
+            return Ok(());
+        }
+        dispatch(&matches, mode, output)
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(error) => failure(&error, errors),
+    }
+}
+
+fn dispatch(matches: &ArgMatches, mode: Mode, output: &mut dyn Write) -> Outcome {
+    let path = matches
+        .get_one::<PathBuf>("config")
+        .cloned()
+        .unwrap_or_else(|| Config::default_path(std::env::home_dir().as_deref()));
+    match matches.subcommand() {
+        Some(("recorder", _)) => serve(&Config::load(&path)?),
+        Some(("job", job)) => {
+            let Some((verb, flags)) = job.subcommand() else {
+                return Ok(());
+            };
+            let filter = Filter {
+                project: flags.get_one::<String>("project").cloned(),
+                name: flags.get_one::<String>("command").cloned(),
+                since_seconds: flags.get_one::<f64>("since").copied().unwrap_or_default(),
+                limit: flags.get_one::<i64>("limit").copied().unwrap_or_default(),
+            };
+            let mut store = Store::connect(&Config::load(&path)?.database)?;
+            let rows = if verb == "list" {
+                run_rows(&store.runs(&filter)?)
+            } else {
+                let by = flags
+                    .get_one::<String>("by")
+                    .map_or("command", String::as_str);
+                let group = match by {
+                    "project" => Group::Project,
+                    "target" => Group::Target,
+                    _ => Group::Command,
+                };
+                cost_rows(by, &store.costs(group, &filter)?)
+            };
+            print(&rows, mode, output)
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn serve(config: &Config) -> Outcome {
+    use signal_hook::consts::{SIGINT, SIGTERM};
+    use std::sync::{Arc, atomic::AtomicBool};
+    let stop = Arc::new(AtomicBool::new(false));
+    for signal in [SIGINT, SIGTERM] {
+        signal_hook::flag::register(signal, Arc::clone(&stop))?;
+    }
+    Ok(crate::recorder::serve(config, &stop)?)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn serve(_: &Config) -> Outcome {
+    Err("recording needs Linux; jobs on this machine are recorded when relay-jobs runs them".into())
+}
+
+/// A header and its rows. The first `text` columns are words, the rest numbers.
+struct Rows {
+    header: Vec<String>,
+    text: usize,
+    rows: Vec<Vec<String>>,
+}
+
+fn cost_rows(by: &str, costs: &[Cost]) -> Rows {
+    Rows {
+        header: [
+            by,
+            "runs",
+            "failed",
+            "median",
+            "p95",
+            "cpu",
+            "peak_memory",
+            "written",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        text: 1,
+        rows: costs
+            .iter()
+            .map(|cost| {
+                vec![
+                    cost.key.clone(),
+                    cost.runs.to_string(),
+                    cost.failed.to_string(),
+                    span(cost.median_seconds),
+                    span(cost.p95_seconds),
+                    span(cost.cpu_seconds),
+                    size(cost.peak_rss_bytes),
+                    size(cost.written_bytes),
+                ]
+            })
+            .collect(),
+    }
+}
+
+fn run_rows(runs: &[Run]) -> Rows {
+    Rows {
+        header: [
+            "started",
+            "host",
+            "project",
+            "command",
+            "target",
+            "result",
+            "time",
+            "cpu",
+            "peak_memory",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        text: 6,
+        rows: runs
+            .iter()
+            .map(|run| {
+                vec![
+                    run.started_at.clone(),
+                    run.host.clone(),
+                    run.project.clone(),
+                    run.name.clone(),
+                    run.target.clone().unwrap_or_default(),
+                    match run.exit_code {
+                        _ if run.running => "running".into(),
+                        Some(0) => "ok".into(),
+                        Some(-1) | None => "unknown".into(),
+                        Some(code) => format!("exit {code}"),
+                    },
+                    span(run.seconds),
+                    span(run.cpu_seconds),
+                    size(run.peak_rss_bytes),
+                ]
+            })
+            .collect(),
+    }
+}
+
+fn print(rows: &Rows, mode: Mode, output: &mut dyn Write) -> Outcome {
+    if mode == Mode::Agent {
+        writeln!(output, "{}", rows.header.join("\t"))?;
+        for row in &rows.rows {
+            writeln!(output, "{}", row.join("\t"))?;
+        }
+        return Ok(());
+    }
+    if rows.rows.is_empty() {
+        return Ok(writeln!(output, "No jobs recorded.")?);
+    }
+    let mut table = Table::new();
+    table
+        .load_style(UTF8_FULL_CONDENSED)
+        .set_content_arrangement(ContentArrangement::Dynamic)
+        .set_header(rows.header.iter().map(|name| name.replace('_', " ")))
+        .add_rows(&rows.rows);
+    for column in table.column_iter_mut().skip(rows.text) {
+        column.set_cell_alignment(CellAlignment::Right);
+    }
+    Ok(writeln!(output, "{table}")?)
+}
+
+fn span(seconds: f64) -> String {
+    match seconds {
+        ..10.0 => format!("{seconds:.1}s"),
+        ..120.0 => format!("{seconds:.0}s"),
+        ..7_200.0 => format!("{:.0}m", seconds / 60.0),
+        _ => format!("{:.1}h", seconds / 3_600.0),
+    }
+}
+
+fn size(bytes: i64) -> String {
+    let bytes = bytes as f64;
+    match bytes {
+        ..1e6 => format!("{:.0}KB", bytes / 1e3),
+        ..1e9 => format!("{:.0}MB", bytes / 1e6),
+        _ => format!("{:.1}GB", bytes / 1e9),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_and_rejects_spans() {
+        assert_eq!(since("90m"), Ok(5_400.0));
+        assert_eq!(since("2w"), Ok(1_209_600.0));
+        for wrong in ["", "7", "d", "-1d", "7é"] {
+            assert!(since(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn prints_numbers_people_can_compare() {
+        assert_eq!(
+            [1.25, 61.0, 600.0, 9_000.0].map(span),
+            ["1.2s", "61s", "10m", "2.5h"]
+        );
+        assert_eq!(
+            [5_000, 5_000_000, 5_000_000_000].map(size),
+            ["5KB", "5MB", "5.0GB"]
+        );
+    }
+}
