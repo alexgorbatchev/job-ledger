@@ -285,6 +285,12 @@ mod tests {
                 Some("claude"),
                 Some("s2"),
             ),
+            (
+                7,
+                "ANTIGRAVITY_CONVERSATION_ID=a1",
+                Some("antigravity"),
+                Some("a1"),
+            ),
             // An agent that a job starts is closer than the one that submitted the job.
             (
                 6,

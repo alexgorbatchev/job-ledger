@@ -52,6 +52,12 @@ impl Session {
                 session: value("CLAUDE_CODE_SESSION_ID"),
                 thread,
             }
+        } else if let Some(session) = value("ANTIGRAVITY_CONVERSATION_ID") {
+            Session {
+                agent: Some("antigravity".into()),
+                session: Some(session),
+                thread,
+            }
         } else if let Some(origin) = value("RELAY_JOBS_ORIGIN") {
             // relay-jobs starts work without the environment of whoever submitted it.
             let part = |name: &str| {
