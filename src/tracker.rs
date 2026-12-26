@@ -52,6 +52,19 @@ impl Session {
                 session: value("CLAUDE_CODE_SESSION_ID"),
                 thread,
             }
+        } else if let Some(origin) = value("RELAY_JOBS_ORIGIN") {
+            // relay-jobs starts work without the environment of whoever submitted it.
+            let part = |name: &str| {
+                origin
+                    .split(';')
+                    .find_map(|part| part.strip_prefix(name)?.strip_prefix('='))
+                    .map(str::to_owned)
+            };
+            Session {
+                agent: part("agent"),
+                session: part("session"),
+                thread: part("thread"),
+            }
         } else {
             Session {
                 agent: value("AI_AGENT"),

@@ -4,7 +4,7 @@
 
 - **Records without wrappers:** Reads the usage the kernel reports for each process, so jobs are measured however they were started; on Linux, in containers too.
 - **Adds up whole jobs:** Counts everything a command started toward it. `just check` includes the tests, compilers and browsers below it, and each of those is recorded as well.
-- **Names the source:** Stores the project, branch, test files and coding-agent session behind each job.
+- **Names the source:** Stores the project, branch, test files and coding-agent session behind each job, also when relay-jobs moved it to another machine.
 - **Covers other machines:** Runs on Linux and macOS, and names the jobs that [relay-jobs](https://github.com/alexgorbatchev/relay-jobs-cli) moved between them.
 - **Answers questions:** Ranks projects, commands or test files by CPU time, for people and for agents.
 

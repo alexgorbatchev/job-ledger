@@ -279,6 +279,19 @@ mod tests {
             ),
             (3, "AI_AGENT=other\0CODEX_SESSION_ID=", Some("other"), None),
             (4, "PATH=/bin", None, None),
+            (
+                5,
+                "AGENT=1\0RELAY_JOBS_ORIGIN=agent=claude;session=s2;thread=t2",
+                Some("claude"),
+                Some("s2"),
+            ),
+            // An agent that a job starts is closer than the one that submitted the job.
+            (
+                6,
+                "RELAY_JOBS_ORIGIN=agent=claude;session=s2\0CODEX_THREAD_ID=c2",
+                Some("codex"),
+                Some("c2"),
+            ),
         ] {
             fake.link(&format!("{process}/cwd"), "/nonexistent");
             fake.link(&format!("{process}/ns/mnt"), "mnt:[1]");
@@ -290,5 +303,6 @@ mod tests {
             );
         }
         assert_eq!(fake.proc().context(1).1.thread.as_deref(), Some("t"));
+        assert_eq!(fake.proc().context(5).1.thread.as_deref(), Some("t2"));
     }
 }
