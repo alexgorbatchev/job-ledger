@@ -2,6 +2,7 @@
 
 use crate::{
     config::Config,
+    disk::{Areas, Directory, measure},
     kernel::{Kernel, Received, now},
     procfs::ProcFs,
     relay::Importer,
@@ -10,7 +11,7 @@ use crate::{
     tracker::{Now, Tracker},
 };
 use std::{
-    io,
+    fs, io,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -22,6 +23,8 @@ use std::{
 
 const FLUSH: Duration = Duration::from_secs(10);
 const SAMPLE: Duration = Duration::from_secs(60);
+/// A pass reads every file's size, which takes minutes on a large disk.
+const MEASURE: Duration = Duration::from_secs(6 * 60 * 60);
 const PRUNE: Duration = Duration::from_secs(24 * 60 * 60);
 /// Imported records per batch; the first import can bring tens of thousands.
 const IMPORTED: usize = 1_000;
@@ -45,6 +48,7 @@ pub fn serve(config: &Config, stop: &AtomicBool) -> io::Result<()> {
             .name("shipper".into())
             .spawn(move || ship(&config, &waiting))?
     };
+    let (measured, sizes) = channel();
     eprintln!("recording jobs on {host}");
     let mut recorder = Recorder {
         host,
@@ -57,21 +61,26 @@ pub fn serve(config: &Config, stop: &AtomicBool) -> io::Result<()> {
         flushed: Instant::now(),
         sampled: None,
         import_failed: false,
+        sizes,
         added,
     };
     // The kernel already reports events, so nothing starts unseen in between.
     recorder.tracker.adopt(recorder.alive.running()?, now());
     let mut result = Ok(());
-    while !stop.load(Ordering::Relaxed) && !shipper.is_finished() {
-        result = kernel
-            .receive(Duration::from_secs(1))
-            .and_then(|received| recorder.step(received, now()));
-        if result.is_err() {
-            break;
+    thread::scope(|scope| {
+        let host = recorder.host.clone();
+        scope.spawn(move || watch_disks(config, &host, stop, &measured));
+        while !stop.load(Ordering::Relaxed) && !shipper.is_finished() {
+            result = kernel
+                .receive(Duration::from_secs(1))
+                .and_then(|received| recorder.step(received, now()));
+            if result.is_err() {
+                break;
+            }
         }
-    }
+        stop.store(true, Ordering::Relaxed);
+    });
     let flushed = recorder.flush();
-    stop.store(true, Ordering::Relaxed);
     drop(recorder);
     let shipped = shipper
         .join()
@@ -90,6 +99,7 @@ struct Recorder {
     flushed: Instant,
     sampled: Option<Instant>,
     import_failed: bool,
+    sizes: Receiver<Vec<Directory>>,
     added: Sender<()>,
 }
 
@@ -103,6 +113,12 @@ impl Recorder {
             self.tracker.reconcile(&self.alive.alive()?, now, true);
         }
         self.batch.add_jobs(self.tracker.finished(now));
+        for directories in self.sizes.try_iter() {
+            self.spool.add(&Batch {
+                directories,
+                ..Batch::default()
+            })?;
+        }
         if self
             .sampled
             .is_none_or(|sampled| sampled.elapsed() >= SAMPLE)
@@ -164,6 +180,43 @@ impl Recorder {
         }
         let _ = self.added.send(()); // the shipper only stops when recording does
         Ok(())
+    }
+}
+
+/// Measures the named areas now and then until `stop` is set.
+fn watch_disks(config: &Config, host: &str, stop: &AtomicBool, measured: &Sender<Vec<Directory>>) {
+    let areas = Areas::new(&config.areas);
+    if areas.is_empty() {
+        return;
+    }
+    // On Linux this applies to the calling thread: jobs go first.
+    let _ = rustix::process::setpriority_process(None, 19);
+    let stopped = || stop.load(Ordering::Relaxed);
+    // Survives restarts, so updating the recorder does not start another pass.
+    let stamp = config.spool.join("measured");
+    while !stopped() {
+        let age = fs::metadata(&stamp)
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok());
+        if age.is_some_and(|age| age < MEASURE) {
+            thread::sleep(Duration::from_secs(1));
+            continue;
+        }
+        let at = now().wall_seconds;
+        for mount in &config.filesystems {
+            match measure(mount, &areas, host, at, &stopped) {
+                Ok(Some(directories)) => {
+                    let _ = measured.send(directories); // the recorder is gone when this fails
+                }
+                Ok(None) => return,
+                Err(error) => eprintln!("cannot measure {}: {error}", mount.display()),
+            }
+        }
+        if let Err(error) = fs::write(&stamp, "") {
+            eprintln!("disk use is measured once: {error}");
+            return;
+        }
     }
 }
 

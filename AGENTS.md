@@ -20,12 +20,14 @@ Load the `programming` skill before changing code, tests, recipes or CI, and `do
 - `src/command.rs` decides which command lines are jobs. `src/project.rs` names the project of a directory.
 - `src/recorder.rs` runs the loop on one thread and writes batches to `src/spool.rs`; a second thread moves them to `src/store.rs`.
 - `src/relay.rs` imports relay-jobs records.
+- `src/disk.rs` measures directories on a low-priority thread of its own.
 
 ## Contracts
 
 - The recorder only observes. It never signals, wraps, or changes a job.
 - Store the recognized command name and file arguments only. Never store or log other arguments, environment values, or the configuration's database URL: they can hold secrets.
 - Usage reports can arrive after the exit they belong to, on another socket. Finish a job only after the settling delay.
+- Show elapsed time and busy cores to people, not CPU hours. The database keeps CPU seconds.
 - Count per-task reports only. The per-process totals taskstats also sends repeat them.
 - A job's use counts toward every job around it. Reports that add up projects use outermost jobs only.
 - Writing a batch twice changes nothing, and a finished job never becomes running again. Data the database rejects is set aside so it cannot block the spool.

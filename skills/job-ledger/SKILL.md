@@ -1,10 +1,10 @@
 ---
 name: job-ledger
-description: Use when checking what tests, checks or builds cost in time, CPU, memory or disk, finding the slowest or most expensive project, command or test file, or operating the job-ledger recorder service.
+description: Use when checking what tests, checks or builds cost in time, processor cores, memory or disk, finding the slowest or most expensive project, command or test file, finding what fills a disk, or operating the job-ledger recorder service.
 author: alexgorbatchev
 metadata:
   created_on: 2026-12-26 06:40
-  last_modified: 2026-12-26 06:40
+  last_modified: 2026-12-26 07:15
   status: current
 ---
 
@@ -19,11 +19,11 @@ AGENT=1 job-ledger job cost --project my-app --command "bun test" --by target
 AGENT=1 job-ledger job list --project my-app --command "just check" --limit 5
 ```
 
-Compare `cpu` before `median`: elapsed time also grows when the machine is busy, CPU time does not.
+When a command got slower, look at `cores` too. More time on fewer cores means a busy machine; more time on the same cores means more work.
 
 ## `job-ledger job cost`
 
-Adds up jobs, most CPU time first. Columns: the `--by` key, `runs`, `failed`, `median`, `p95`, `cpu` (total), `peak_memory` (largest single process), `written` (to disk).
+Adds up jobs, those that kept the most cores busy for longest first. Columns: the `--by` key, `runs`, `failed`, `median` and `p95` elapsed time, `total` (elapsed time of all runs), `cores` (busy on average while it ran), `peak_memory` (largest single process), `written` (to disk).
 
 | Flag | Type | Default | Purpose |
 | --- | --- | --- | --- |
@@ -35,9 +35,25 @@ Adds up jobs, most CPU time first. Columns: the `--by` key, `runs`, `failed`, `m
 
 ## `job-ledger job list`
 
-Lists jobs, newest first, with `started` (UTC), `host`, `project`, `command`, `target`, `result` (`ok`, `exit N`, `running`, or `unknown` when the exit was missed), `time`, `cpu` and `peak_memory`. Takes `--project`, `--command`, `--since` and `--limit` as above.
+Lists jobs, newest first, with `started` (UTC), `host`, `project`, `command`, `target`, `result` (`ok`, `exit N`, `running`, or `unknown` when the exit was missed), `time`, `cores` and `peak_memory`. Takes `--project`, `--command`, `--since` and `--limit` as above.
 
 A signal shows as 128 plus its number: `exit 137` was killed. Running jobs appear after one minute and update every minute.
+
+## `job-ledger disk usage`
+
+Shows the latest directory sizes, largest first: `host`, the `--by` key, `size`, `rebuildable` (dependencies and build output) and `grown` (change since the oldest measurement in the period). Measured four times a day, so a cleanup shows up hours later. Copies that share storage count in full.
+
+| Flag | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `--by` | string | area | `area` (such as checkouts or caches, named in the configuration), `project` or `path`. |
+| `--project` | string | all | Only directories of this project. |
+| `--since` | string, parsed as float64 seconds | 7d | Period for `grown`. |
+| `--limit` | int64 | 20 | Most rows, 1 to 1000. |
+
+```sh
+AGENT=1 job-ledger disk usage --by project
+AGENT=1 job-ledger disk usage --by path --project my-app
+```
 
 ## `job-ledger recorder serve`
 
@@ -56,6 +72,9 @@ spool = "/var/lib/job-ledger/spool"     # default
 relay_jobs = "/home/me/.local/state/relay-jobs"  # import a coordinator's job records; default: none
 filesystems = ["/"]                     # mount points whose free space is recorded; default
 retention_days = 400                    # default
+
+[areas]                                 # directories to measure on those mounts; default: none
+checkouts = ["/home/me/repos/*"]        # `*` stands for any one name; the deepest match wins
 ```
 
 Reading needs only `database`.

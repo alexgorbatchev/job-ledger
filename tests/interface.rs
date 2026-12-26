@@ -94,7 +94,7 @@ fn reports_costs_and_runs() {
     store.prepare(400).unwrap();
     assert_eq!(
         run(&["job", "list", "--config", config], Mode::Human).1,
-        "No jobs recorded.\n"
+        "Nothing recorded.\n"
     );
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -119,7 +119,7 @@ fn reports_costs_and_runs() {
     let costs = run(&["job", "cost", "--config", config], Mode::Agent).1;
     assert_eq!(
         costs,
-        "command\truns\tfailed\tmedian\tp95\tcpu\tpeak_memory\twritten\nbun test\t4\t2\t90s\t90s\t12m\t2.0GB\t20MB\n"
+        "command\truns\tfailed\tmedian\tp95\ttotal\tcores\tpeak_memory\twritten\nbun test\t4\t2\t90s\t90s\t6m\t2.0\t2.0GB\t20MB\n"
     );
     for (by, key) in [("project", "studio"), ("target", "src/a.test.ts")] {
         assert!(
@@ -143,4 +143,34 @@ fn reports_costs_and_runs() {
             .1
             .contains("peak memory")
     );
+    let directories: Vec<Value> = [(90_000.0, 9_000_000_000u64), (60.0, 5_000_000_000)]
+        .into_iter()
+        .map(|(age, bytes)| {
+            json!({
+                "host": "server", "at": now - age, "area": "checkouts", "path": "/w/studio",
+                "project": "studio", "workspace": null, "bytes": bytes,
+                "rebuildable_bytes": 1_000_000_000,
+            })
+        })
+        .collect();
+    let batch = json!({
+        "jobs": [], "relay_jobs": [], "filesystems": [], "directories": directories,
+    });
+    store
+        .write(&serde_json::from_value(batch).unwrap())
+        .unwrap();
+    for (by, key) in [
+        ("area", "checkouts"),
+        ("project", "studio"),
+        ("path", "/w/studio"),
+    ] {
+        assert_eq!(
+            run(
+                &["disk", "usage", "--by", by, "--config", config],
+                Mode::Agent
+            )
+            .1,
+            format!("host\t{by}\tsize\trebuildable\tgrown\nserver\t{key}\t5.0GB\t1.0GB\t-4.0GB\n")
+        );
+    }
 }

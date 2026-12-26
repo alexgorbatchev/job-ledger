@@ -66,9 +66,29 @@ pub struct Cost {
     pub failed: i64,
     pub median_seconds: f64,
     pub p95_seconds: f64,
+    /// Elapsed time of all runs together.
+    pub seconds: f64,
     pub cpu_seconds: f64,
     pub peak_rss_bytes: i64,
     pub written_bytes: i64,
+}
+
+/// How to group directories in a disk report.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Space {
+    Area,
+    Project,
+    Path,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Use {
+    pub host: String,
+    pub key: String,
+    pub bytes: i64,
+    pub rebuildable_bytes: i64,
+    /// Change since the oldest measurement in the period.
+    pub grown_bytes: i64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -124,6 +144,13 @@ FROM jsonb_to_recordset($1::text::jsonb) AS new(host text, mount text, at double
     size_bytes bigint, available_bytes bigint)
 ON CONFLICT DO NOTHING";
 
+const ADD_DIRECTORIES: &str = "
+INSERT INTO directories
+SELECT host, to_timestamp(at), area, path, project, workspace, bytes, rebuildable_bytes
+FROM jsonb_to_recordset($1::text::jsonb) AS new(host text, at double precision, area text,
+    path text, project text, workspace text, bytes bigint, rebuildable_bytes bigint)
+ON CONFLICT DO NOTHING";
+
 fn json(rows: &impl serde::Serialize) -> Result<String, Error> {
     serde_json::to_string(rows).map_err(|error| Error {
         message: error.to_string(),
@@ -150,6 +177,7 @@ impl Store {
             ("jobs", "started_at"),
             ("relay_jobs", "created_at"),
             ("filesystems", "at"),
+            ("directories", "at"),
         ] {
             let query =
                 format!("DELETE FROM {table} WHERE {column} < now() - make_interval(days => $1)");
@@ -164,6 +192,7 @@ impl Store {
         transaction.execute(ADD_JOBS, &[&json(&batch.jobs)?])?;
         transaction.execute(ADD_RELAY_JOBS, &[&json(&batch.relay_jobs)?])?;
         transaction.execute(ADD_FILESYSTEMS, &[&json(&batch.filesystems)?])?;
+        transaction.execute(ADD_DIRECTORIES, &[&json(&batch.directories)?])?;
         Ok(transaction.commit()?)
     }
 
@@ -178,7 +207,7 @@ impl Store {
             "SELECT {key}, count(*), count(*) FILTER (WHERE failed),
                 percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds),
                 percentile_cont(0.95) WITHIN GROUP (ORDER BY seconds),
-                sum(cpu_seconds), max(peak_rss_bytes), sum(written_bytes)::bigint
+                sum(seconds), sum(cpu_seconds), max(peak_rss_bytes), sum(written_bytes)::bigint
              FROM runs
              WHERE {which} AND ($1::text IS NULL OR project = $1) AND ($2::text IS NULL OR name = $2)
                 AND started_at > now() - make_interval(secs => $3)
@@ -193,9 +222,48 @@ impl Store {
                 failed: row.get(2),
                 median_seconds: row.get(3),
                 p95_seconds: row.get(4),
-                cpu_seconds: row.get(5),
-                peak_rss_bytes: row.get(6),
-                written_bytes: row.get(7),
+                seconds: row.get(5),
+                cpu_seconds: row.get(6),
+                peak_rss_bytes: row.get(7),
+                written_bytes: row.get(8),
+            })
+            .collect())
+    }
+
+    /// What the latest measurement of each machine found, largest first.
+    pub fn space(
+        &mut self,
+        group: Space,
+        project: Option<&str>,
+        since_seconds: f64,
+        limit: i64,
+    ) -> Result<Vec<Use>, Error> {
+        let key = match group {
+            Space::Area => "area",
+            Space::Project => "coalesce(project, 'none')",
+            Space::Path => "path",
+        };
+        let query = format!(
+            "SELECT host, {key},
+                coalesce(sum(bytes) FILTER (WHERE at = latest), 0)::bigint AS now,
+                coalesce(sum(rebuildable_bytes) FILTER (WHERE at = latest), 0)::bigint,
+                (coalesce(sum(bytes) FILTER (WHERE at = latest), 0)
+                    - coalesce(sum(bytes) FILTER (WHERE at = earliest), 0))::bigint
+             FROM (SELECT host, max(at) AS latest, min(at) AS earliest FROM directories
+                WHERE at > now() - make_interval(secs => $2) GROUP BY host) AS measured
+             JOIN disk_use USING (host)
+             WHERE at IN (latest, earliest) AND ($1::text IS NULL OR project = $1)
+             GROUP BY 1, 2 ORDER BY now DESC, 1, 2 LIMIT $3"
+        );
+        let rows = self.0.query(&query, &[&project, &since_seconds, &limit])?;
+        Ok(rows
+            .iter()
+            .map(|row| Use {
+                host: row.get(0),
+                key: row.get(1),
+                bytes: row.get(2),
+                rebuildable_bytes: row.get(3),
+                grown_bytes: row.get(4),
             })
             .collect())
     }

@@ -20,6 +20,7 @@
 - **Source:** The recorder listens to the kernel's process connector and taskstats sockets, which needs root. It reads `/proc` to learn a job's command, directory and session. It never touches the jobs.
 - **Nesting:** The tests that `just check` starts are a job of their own, and count toward `just check` too. One that lasts less than a second only counts toward the job around it, because tests start commands by the hundred.
 - **Privacy:** Only the command's name and its file arguments are stored. Other arguments and the environment are read but never written, because they can hold secrets.
+- **Disk use:** Four times a day a low-priority pass over `filesystems` measures the directories in `areas`; everything else counts as `other`. Dependencies in `node_modules` and marked build output are reported as rebuildable. A hard-linked file is divided between its links. Copies that share storage on XFS or Btrfs count in full, so the sum can exceed what the disk holds.
 - **Outages:** Records wait in `/var/lib/job-ledger/spool` while the database is unavailable.
 - **Gaps:** Jobs already running when the recorder starts are marked incomplete, because part of what they used is unknown. Work handed to a daemon, such as `docker build`, is not counted. On macOS only relay-jobs records are available.
 - **Output:** Results go to stdout, errors to stderr. `AGENT=1` prints tab-separated rows. The exit status is 0, 1 for a failure or 2 for a wrong command line.
@@ -36,6 +37,10 @@ spool = "/var/lib/job-ledger/spool"               # default
 relay_jobs = "/home/me/.local/state/relay-jobs"   # default: no import
 filesystems = ["/"]                               # default; free space is recorded
 retention_days = 400                              # default
+
+[areas]                                           # default: none; directories to measure
+checkouts = ["/home/me/repos/*"]                  # `*` stands for any one name
+docker = ["/var/lib/docker", "/var/lib/containerd"]
 ```
 
 To install from a checkout:
@@ -55,13 +60,14 @@ sudo job-ledger recorder serve
 job-ledger job cost --by project --since 1d
 job-ledger job cost --project my-app --command "bun test" --by target
 job-ledger job list --project my-app --limit 5
+job-ledger disk usage --by project
 ```
 
 Sample Output (`AGENT=1 job-ledger job cost`):
 
 ```text
-command	runs	failed	median	p95	cpu	peak_memory	written
-bun test	4	2	90s	90s	12m	2.0GB	20MB
+command	runs	failed	median	p95	total	cores	peak_memory	written
+bun test	4	2	90s	90s	6m	2.0	2.0GB	20MB
 ```
 
 # Options & Flags
@@ -81,6 +87,13 @@ bun test	4	2	90s	90s	12m	2.0GB	20MB
 | `--command <name>` | | all | Only this command, such as `"just check"` |
 | `--since <span>` | | `7d` | How far back to look: a number and `m`, `h`, `d` or `w` |
 | `--limit <n>` | | `20` | Most rows to print, up to 1000 |
+
+`job-ledger disk usage` takes `--project`, `--limit`, and:
+
+| Flag | Short | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--by <key>` | | `area` | Add up by `area`, `project` or `path` |
+| `--since <span>` | | `7d` | Period that `grown` compares with |
 
 # License
 

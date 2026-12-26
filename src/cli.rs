@@ -2,7 +2,7 @@
 
 use crate::{
     config::Config,
-    store::{Cost, Filter, Group, Run, Store},
+    store::{Cost, Filter, Group, Run, Space, Store, Use},
 };
 use cli_command_kit::{
     HelpOptions, Mode, SkillSource, Spec, TechCatalog, TechInfo,
@@ -21,32 +21,35 @@ pub fn definition() -> Command {
         .global(true)
         .value_parser(value_parser!(PathBuf))
         .help("Configuration file; default ~/.config/job-ledger/job-ledger.toml when it exists, else /etc/job-ledger.toml");
-    let filters = |command: Command, limit: &'static str| {
+    let project = || {
+        Arg::new("project")
+            .long("project")
+            .help("Only this project")
+    };
+    let period = |help: &'static str| {
+        Arg::new("since")
+            .long("since")
+            .default_value("7d")
+            .value_parser(since)
+            .help(help)
+    };
+    let limit = |most: &'static str| {
+        Arg::new("limit")
+            .long("limit")
+            .default_value(most)
+            .value_parser(value_parser!(i64).range(1..=1_000))
+            .help("Most rows to print")
+    };
+    let filters = |command: Command, most: &'static str| {
         command
-            .arg(
-                Arg::new("project")
-                    .long("project")
-                    .help("Only this project"),
-            )
+            .arg(project())
             .arg(
                 Arg::new("command")
                     .long("command")
                     .help("Only this command, such as \"just check\""),
             )
-            .arg(
-                Arg::new("since")
-                    .long("since")
-                    .default_value("7d")
-                    .value_parser(since)
-                    .help("How far back to look: a number and m, h, d or w"),
-            )
-            .arg(
-                Arg::new("limit")
-                    .long("limit")
-                    .default_value(limit)
-                    .value_parser(value_parser!(i64).range(1..=1_000))
-                    .help("Most rows to print"),
-            )
+            .arg(period("How far back to look: a number and m, h, d or w"))
+            .arg(limit(most))
     };
     Command::new(NAME)
         .version(env!("CARGO_PKG_VERSION"))
@@ -59,7 +62,7 @@ pub fn definition() -> Command {
                 .subcommand_required(true)
                 .subcommand(filters(
                     Command::new("cost")
-                        .about("Add up jobs, most CPU time first")
+                        .about("Add up jobs, those that kept the most cores busy for longest first")
                         .arg(
                             Arg::new("by")
                                 .long("by")
@@ -75,6 +78,29 @@ pub fn definition() -> Command {
                     Command::new("list").about("List jobs, newest first"),
                     "20",
                 )),
+        )
+        .subcommand(
+            Command::new("disk")
+                .about("Look at what uses the disks")
+                .subcommand_required(true)
+                .subcommand(
+                    Command::new("usage")
+                        .about("Show the latest directory sizes, largest first")
+                        .arg(
+                            Arg::new("by")
+                                .long("by")
+                                .default_value("area")
+                                .value_parser(PossibleValuesParser::new([
+                                    "area", "project", "path",
+                                ]))
+                                .help("What to add up"),
+                        )
+                        .arg(project())
+                        .arg(period(
+                            "Period the growth is measured over: a number and m, h, d or w",
+                        ))
+                        .arg(limit("20")),
+                ),
         )
         .subcommand(
             Command::new("recorder")
@@ -176,6 +202,25 @@ fn dispatch(matches: &ArgMatches, mode: Mode, output: &mut dyn Write) -> Outcome
         .unwrap_or_else(|| Config::default_path(std::env::home_dir().as_deref()));
     match matches.subcommand() {
         Some(("recorder", _)) => serve(&Config::load(&path)?),
+        Some(("disk", disk)) => {
+            let Some((_, flags)) = disk.subcommand() else {
+                return Ok(());
+            };
+            let by = flags.get_one::<String>("by").map_or("area", String::as_str);
+            let group = match by {
+                "project" => Space::Project,
+                "path" => Space::Path,
+                _ => Space::Area,
+            };
+            let mut store = Store::connect(&Config::load(&path)?.database)?;
+            let found = store.space(
+                group,
+                flags.get_one::<String>("project").map(String::as_str),
+                flags.get_one::<f64>("since").copied().unwrap_or_default(),
+                flags.get_one::<i64>("limit").copied().unwrap_or_default(),
+            )?;
+            print(&use_rows(by, &found), mode, output)
+        }
         Some(("job", job)) => {
             let Some((verb, flags)) = job.subcommand() else {
                 return Ok(());
@@ -229,6 +274,28 @@ struct Rows {
     rows: Vec<Vec<String>>,
 }
 
+fn use_rows(by: &str, found: &[Use]) -> Rows {
+    Rows {
+        header: ["host", by, "size", "rebuildable", "grown"]
+            .map(str::to_owned)
+            .to_vec(),
+        text: 2,
+        rows: found
+            .iter()
+            .map(|space| {
+                let sign = if space.grown_bytes < 0 { "-" } else { "+" };
+                vec![
+                    space.host.clone(),
+                    space.key.clone(),
+                    size(space.bytes),
+                    size(space.rebuildable_bytes),
+                    format!("{sign}{}", size(space.grown_bytes.abs())),
+                ]
+            })
+            .collect(),
+    }
+}
+
 fn cost_rows(by: &str, costs: &[Cost]) -> Rows {
     Rows {
         header: [
@@ -237,7 +304,8 @@ fn cost_rows(by: &str, costs: &[Cost]) -> Rows {
             "failed",
             "median",
             "p95",
-            "cpu",
+            "total",
+            "cores",
             "peak_memory",
             "written",
         ]
@@ -253,7 +321,8 @@ fn cost_rows(by: &str, costs: &[Cost]) -> Rows {
                     cost.failed.to_string(),
                     span(cost.median_seconds),
                     span(cost.p95_seconds),
-                    span(cost.cpu_seconds),
+                    span(cost.seconds),
+                    cores(cost.cpu_seconds, cost.seconds),
                     size(cost.peak_rss_bytes),
                     size(cost.written_bytes),
                 ]
@@ -272,7 +341,7 @@ fn run_rows(runs: &[Run]) -> Rows {
             "target",
             "result",
             "time",
-            "cpu",
+            "cores",
             "peak_memory",
         ]
         .map(str::to_owned)
@@ -294,7 +363,7 @@ fn run_rows(runs: &[Run]) -> Rows {
                         Some(code) => format!("exit {code}"),
                     },
                     span(run.seconds),
-                    span(run.cpu_seconds),
+                    cores(run.cpu_seconds, run.seconds),
                     size(run.peak_rss_bytes),
                 ]
             })
@@ -311,7 +380,7 @@ fn print(rows: &Rows, mode: Mode, output: &mut dyn Write) -> Outcome {
         return Ok(());
     }
     if rows.rows.is_empty() {
-        return Ok(writeln!(output, "No jobs recorded.")?);
+        return Ok(writeln!(output, "Nothing recorded.")?);
     }
     let mut table = Table::new();
     table
@@ -323,6 +392,11 @@ fn print(rows: &Rows, mode: Mode, output: &mut dyn Write) -> Outcome {
         column.set_cell_alignment(CellAlignment::Right);
     }
     Ok(writeln!(output, "{table}")?)
+}
+
+/// How many cores were busy on average.
+fn cores(cpu_seconds: f64, seconds: f64) -> String {
+    format!("{:.1}", cpu_seconds / seconds.max(0.001))
 }
 
 fn span(seconds: f64) -> String {

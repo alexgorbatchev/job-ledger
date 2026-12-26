@@ -2,6 +2,7 @@
 
 use serde::Deserialize;
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -19,9 +20,12 @@ pub struct Config {
     pub spool: PathBuf,
     /// State directory of a relay-jobs coordinator to import job records from.
     pub relay_jobs: Option<PathBuf>,
-    /// Mount points whose free space is recorded.
+    /// Mount points whose free space is recorded, and whose use when `areas` are named.
     #[serde(default = "default_filesystems")]
     pub filesystems: Vec<PathBuf>,
+    /// Directories to measure, by the name of what they hold. A `*` stands for any one name.
+    #[serde(default)]
+    pub areas: BTreeMap<String, Vec<PathBuf>>,
     #[serde(default = "default_retention")]
     pub retention_days: u32,
 }
@@ -69,6 +73,7 @@ mod tests {
             (400, vec![PathBuf::from("/")])
         );
         assert_eq!(config.spool, default_spool());
+        assert!(config.areas.is_empty());
         fs::write(&path, "database = \"postgres://u:hunter2@h\"\nhots = 1\n").unwrap();
         let error = Config::load(&path).unwrap_err();
         assert!(

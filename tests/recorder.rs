@@ -125,6 +125,7 @@ fn records_a_real_job() {
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("repos/ledger-probe");
     fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("large"), vec![1; 3_000_000]).unwrap();
     let relay = temp.path().join("relay");
     fs::create_dir_all(relay.join("jobs/r1")).unwrap();
     fs::write(
@@ -137,8 +138,10 @@ fn records_a_real_job() {
         fs::write(
             &config,
             format!(
-                "database = {url:?}\nhost = \"probe\"\nspool = {:?}\nrelay_jobs = {relay:?}\nfilesystems = [\"/\", \"/nonexistent\"]\n",
-                temp.path().join("spool")
+                "database = {url:?}\nhost = \"probe\"\nspool = {:?}\nrelay_jobs = {relay:?}\nfilesystems = [{:?}, \"/nonexistent\"]\n[areas]\ncheckouts = [{:?}]\n",
+                temp.path().join("spool"),
+                temp.path(),
+                temp.path().join("repos/*"),
             ),
         )
         .unwrap();
@@ -210,6 +213,14 @@ fn records_a_real_job() {
         .unwrap();
     let (complete, seconds): (bool, f64) = (adopted.get(0), adopted.get(1));
     assert!(!complete && (2.5..4.5).contains(&seconds), "{seconds}");
+    let large: i64 = client
+        .query_one(
+            "SELECT bytes FROM disk_use WHERE project = 'ledger-probe' AND area = 'checkouts'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert!((3_000_000..3_200_000).contains(&large), "{large}");
     let other: i64 = client
         .query_one("SELECT (SELECT count(*) FROM relay_jobs) + (SELECT count(DISTINCT mount) FROM filesystems)", &[])
         .unwrap()

@@ -1,6 +1,6 @@
 //! Finished records on disk until the database has them.
 
-use crate::{relay::RelayJob, tracker::Job};
+use crate::{disk::Directory, relay::RelayJob, tracker::Job};
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
@@ -22,6 +22,9 @@ pub struct Batch {
     pub jobs: Vec<Job>,
     pub relay_jobs: Vec<RelayJob>,
     pub filesystems: Vec<FileSystem>,
+    /// Absent from batches an older version left behind.
+    #[serde(default)]
+    pub directories: Vec<Directory>,
 }
 
 impl Batch {
@@ -33,7 +36,10 @@ impl Batch {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.jobs.is_empty() && self.relay_jobs.is_empty() && self.filesystems.is_empty()
+        self.jobs.is_empty()
+            && self.relay_jobs.is_empty()
+            && self.filesystems.is_empty()
+            && self.directories.is_empty()
     }
 }
 

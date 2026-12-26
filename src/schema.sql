@@ -57,6 +57,18 @@ CREATE TABLE IF NOT EXISTS filesystems (
     PRIMARY KEY (host, mount, at)
 );
 
+CREATE TABLE IF NOT EXISTS directories (
+    host text NOT NULL,
+    at timestamptz NOT NULL,
+    area text NOT NULL,
+    path text NOT NULL,
+    project text,
+    workspace text,
+    bytes bigint NOT NULL,
+    rebuildable_bytes bigint NOT NULL,
+    PRIMARY KEY (host, at, path)
+);
+
 -- Jobs with their project resolved. A job is still running only while its recorder says so.
 CREATE OR REPLACE VIEW runs AS
 SELECT
@@ -73,6 +85,22 @@ LEFT JOIN LATERAL (
     SELECT relay_jobs.project FROM relay_jobs
     WHERE jobs.workspace IS NOT NULL
       AND relay_jobs.workspace = jobs.workspace
+      AND relay_jobs.project IS NOT NULL
+    ORDER BY relay_jobs.created_at DESC
+    LIMIT 1
+) AS relay ON true;
+
+-- Directory sizes with their project resolved.
+CREATE OR REPLACE VIEW disk_use AS
+SELECT
+    directories.host, directories.at, directories.area, directories.path,
+    coalesce(directories.project, relay.project) AS project,
+    directories.bytes, directories.rebuildable_bytes
+FROM directories
+LEFT JOIN LATERAL (
+    SELECT relay_jobs.project FROM relay_jobs
+    WHERE directories.workspace IS NOT NULL
+      AND relay_jobs.workspace = directories.workspace
       AND relay_jobs.project IS NOT NULL
     ORDER BY relay_jobs.created_at DESC
     LIMIT 1

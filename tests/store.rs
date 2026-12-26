@@ -3,9 +3,10 @@ mod common;
 use common::Database;
 use job_ledger::{
     command::Kind,
+    disk::Directory,
     relay::RelayJob,
     spool::{Batch, FileSystem},
-    store::{Filter, Group, Store},
+    store::{Filter, Group, Space, Store},
     tracker::{Job, Session},
 };
 use postgres::{Client, NoTls};
@@ -41,6 +42,19 @@ fn job(id: &str, name: &str, seconds: f64) -> Job {
         running: false,
         exit_code: Some(0),
         complete: true,
+    }
+}
+
+fn directory(at: f64, path: &str, bytes: u64) -> Directory {
+    Directory {
+        host: "server".into(),
+        at,
+        area: "checkouts".into(),
+        path: path.into(),
+        project: None,
+        workspace: None,
+        bytes,
+        rebuildable_bytes: bytes / 2,
     }
 }
 
@@ -205,6 +219,7 @@ fn names_the_project_of_a_relay_workspace_and_forgets_old_records() {
             size_bytes: 2,
             available_bytes: 1,
         }],
+        directories: vec![directory(0.0, "/w/abc", 5)],
     };
     store.write(&batch).unwrap();
     store
@@ -228,12 +243,70 @@ fn names_the_project_of_a_relay_workspace_and_forgets_old_records() {
     let left: i64 = Client::connect(&database.url, NoTls)
         .unwrap()
         .query_one(
-            "SELECT (SELECT count(*) FROM relay_jobs) + (SELECT count(*) FROM filesystems)",
+            "SELECT (SELECT count(*) FROM relay_jobs) + (SELECT count(*) FROM filesystems)
+                + (SELECT count(*) FROM directories)",
             &[],
         )
         .unwrap()
         .get(0);
     assert_eq!(left, 0);
+}
+
+#[test]
+fn compares_disk_use_with_the_start_of_the_period() {
+    let Some(database) = Database::new("space") else {
+        return;
+    };
+    let mut store = Store::connect(&database.url).unwrap();
+    store.prepare(400).unwrap();
+    let (before, latest) = (now() - 90_000.0, now() - 60.0);
+    let studio = |at, path, bytes| Directory {
+        project: Some("studio".into()),
+        ..directory(at, path, bytes)
+    };
+    let batch = Batch {
+        directories: vec![
+            studio(now() - 700_000.0, "/w/a", 1),
+            studio(before, "/w/a", 100),
+            studio(before, "/w/gone", 30),
+            studio(before + 5_000.0, "/w/a", 900),
+            studio(latest, "/w/a", 150),
+            studio(latest, "/w/new", 60),
+            Directory {
+                host: "worker".into(),
+                area: "caches".into(),
+                ..directory(latest - 7.0, "/c", 80)
+            },
+        ],
+        ..Batch::default()
+    };
+    store.write(&batch).unwrap();
+    store.write(&batch).unwrap();
+    let mut space = |group, project| -> Vec<(String, i64, i64, i64)> {
+        store
+            .space(group, project, 604_800.0, 20)
+            .unwrap()
+            .into_iter()
+            .map(|found| {
+                let key = format!("{} {}", found.host, found.key);
+                (key, found.bytes, found.rebuildable_bytes, found.grown_bytes)
+            })
+            .collect()
+    };
+    let caches = ("worker caches".to_owned(), 80, 40, 0);
+    assert_eq!(
+        space(Space::Area, None),
+        [("server checkouts".into(), 210, 105, 80), caches]
+    );
+    assert_eq!(space(Space::Project, None)[1].0, "worker none");
+    assert_eq!(
+        space(Space::Path, Some("studio")),
+        [
+            ("server /w/a".into(), 150, 75, 50),
+            ("server /w/new".into(), 60, 30, 60),
+            ("server /w/gone".into(), 0, 0, -30)
+        ]
+    );
 }
 
 #[test]

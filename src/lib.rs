@@ -3,6 +3,7 @@
 pub mod cli;
 pub mod command;
 pub mod config;
+pub mod disk;
 pub mod events;
 #[cfg(target_os = "linux")]
 pub mod kernel;
