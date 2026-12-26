@@ -12,6 +12,7 @@ This repository is public. Never commit private domains, network addresses, mach
 - `just test [cargo test arguments]`: tests against a throwaway Postgres container. `just test --lib` needs no database, but the recipe starts one anyway; use `cargo test --lib` while editing.
 - `just check`: formatting, strict Clippy, every test, 90% line and function coverage.
 - `just build`: write `bin/job-ledger`.
+- `just demo`: serve the Grafana dashboard with the invented records of `scripts/demo.sql`. `just screenshots` rewrites the README's pictures in `docs/` from it; it needs `agent-browser` and `agent-snip`. Run it after changing the dashboard, and look at the pictures before committing them.
 - `just package`: write the release archive for the machine it runs on to `dist/`. The Linux one needs the `x86_64-unknown-linux-musl` Rust target.
 
 `tests/recorder.rs` records a real job. On Linux it needs passwordless sudo and skips without it. It sees the whole machine, so never run two copies at once. After changing `src/macos.rs` or `src/sample.rs`, run the tests on a Mac too; Clippy with `--target aarch64-apple-darwin` works on Linux.
@@ -42,5 +43,7 @@ This repository is public. Never commit private domains, network addresses, mach
 ## Deployment
 
 `deploy/` holds the systemd unit, the Postgres Compose file and their installers, and ships in the release archives. The private dotfiles repository installs the latest release on each machine with its settings; the homelab repository documents the machines.
+
+`deploy/grafana/dashboard.json` is the public dashboard. The homelab repository deploys a copy that differs only in machine names, disk names and colors; make other changes in both. Keep its queries working when `src/schema.sql` changes: `just screenshots` fails when a panel does.
 
 To release: set the version in `Cargo.toml`, run `just check` on Linux and the tests on a Mac, push `main`, run `just package` on both, and create the GitHub release `v<version>` with the two archives and their `checksums.txt`.

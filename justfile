@@ -67,7 +67,7 @@ test-affected base="origin/main":
     targets=()
     for path in $changed; do
         case "$path" in
-            README.md|AGENTS.md|LICENSE|deploy/*|.gitignore|.cleanup) ;;
+            README.md|AGENTS.md|LICENSE|deploy/*|docs/*|scripts/demo.*|scripts/screenshots.sh|.gitignore|.cleanup) ;;
             skills/job-ledger/SKILL.md) targets+=(--test interface) ;;
             tests/common/*) targets+=(--test store --test recorder --test interface) ;;
             tests/*.rs) name=${path#tests/}; targets+=(--test "${name%.rs}") ;;
@@ -77,6 +77,14 @@ test-affected base="origin/main":
     if (( ${#targets[@]} == 0 )); then echo "No tests are affected."; exit 0; fi
     echo "Selected: ${targets[*]}"
     just test "${targets[@]}"
+
+# Serve the Grafana dashboard with invented records until interrupted
+demo:
+    ./scripts/demo.sh
+
+# Rewrite the README's screenshots from the demo; needs agent-browser and agent-snip
+screenshots:
+    ./scripts/demo.sh ./scripts/screenshots.sh
 
 # Validate without modifying files
 check: fmt-check lint coverage

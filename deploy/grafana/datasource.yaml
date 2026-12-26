@@ -1,0 +1,15 @@
+# Expects JOB_LEDGER_ADDRESS (host:port) and JOB_LEDGER_READER_PASSWORD in Grafana's environment.
+apiVersion: 1
+datasources:
+  - name: Job Ledger
+    uid: job-ledger # the dashboard looks for this
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: $JOB_LEDGER_ADDRESS
+    user: job_ledger_reader
+    secureJsonData:
+      password: $JOB_LEDGER_READER_PASSWORD
+    jsonData:
+      database: job_ledger
+      sslmode: disable
+      postgresVersion: 1600

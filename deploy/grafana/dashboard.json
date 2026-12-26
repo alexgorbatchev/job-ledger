@@ -1,0 +1,1659 @@
+{
+  "uid": "job-ledger",
+  "title": "Development jobs",
+  "tags": [
+    "development"
+  ],
+  "editable": true,
+  "graphTooltip": 1,
+  "schemaVersion": 41,
+  "refresh": "1m",
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "annotations": {
+    "list": []
+  },
+  "links": [],
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Overview",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Job time",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "job-ledger"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 4,
+        "h": 5
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "job-ledger"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT sum(seconds) FROM runs WHERE outermost AND kind <> 'service' AND $__timeFilter(started_at) AND project IN (${project:sqlstring}) AND host IN (${host:sqlstring})",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "–",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "description": "Elapsed time of all jobs in the selected period, added up. Jobs that ran at the same time count separately, a job started by another job is counted once, and development servers are left out."
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Top-level jobs",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "job-ledger"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 1,
+        "w": 4,
+        "h": 5
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "job-ledger"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) FROM runs WHERE outermost AND $__timeFilter(started_at) AND project IN (${project:sqlstring}) AND host IN (${host:sqlstring})",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "–",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "description": "Jobs that started in the selected period, without the jobs they started themselves."
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Failed",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "job-ledger"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 1,
+        "w": 4,
+        "h": 5
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "job-ledger"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT (count(*) FILTER (WHERE failed))::float / nullif(count(*) FILTER (WHERE NOT running), 0) FROM runs WHERE outermost AND $__timeFilter(started_at) AND project IN (${project:sqlstring}) AND host IN (${host:sqlstring})",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "–",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "description": "Share of finished jobs with a nonzero exit code."
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Running",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "job-ledger"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 4,
+        "h": 5
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "job-ledger"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) FROM runs WHERE outermost AND running AND project IN (${project:sqlstring}) AND host IN (${host:sqlstring})",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "–",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "description": "Jobs running at this moment for longer than a minute."
+    },
+    {
+      "id": 6,
+      "type": "bargauge",
+      "title": "Disk used now",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "job-ledger"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 1,
+        "w": 8,
+        "h": 5
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "job-ledger"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT CASE WHEN mount = '/' THEN host ELSE host || ' ' || mount END AS \"Disk\", 1 - available_bytes::float / size_bytes AS \"Used\" FROM (SELECT DISTINCT ON (host, mount) * FROM filesystems WHERE at > now() - interval '10 minutes' ORDER BY host, mount, at DESC) AS latest ORDER BY 2 DESC",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 0,
+          "min": 0,
+          "max": 1,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#338ced",
+                "value": null
+              },
+              {
+                "color": "#eb6263",
+                "value": 0.85
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "basic",
+        "orientation": "horizontal",
+        "namePlacement": "left",
+        "showUnfilled": true,
+        "valueMode": "text",
+        "sizing": "manual",
+        "minVizHeight": 16,
+        "maxVizHeight": 22,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^Used$/",
+          "values": true
+        }
+      },
+      "description": "Every recorded disk, fullest first, whatever is selected above. Red from 85%."
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Running now",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "job-ledger"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 24,
+        "h": 12
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "job-ledger"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT project AS \"Project\", name AS \"Command\", target AS \"Files\", host AS \"Machine\", agent AS \"Agent\", seconds AS \"Running for\", cpu_seconds / nullif(seconds, 0) AS \"Cores busy\", processes AS \"Processes started\"\nFROM runs WHERE outermost AND running AND project IN (${project:sqlstring}) AND host IN (${host:sqlstring}) ORDER BY cpu_seconds / nullif(seconds, 0) DESC NULLS LAST LIMIT 100",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "–",
+          "custom": {
+            "align": "auto"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Running for"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cores busy"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Processes started"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Machine"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Agent"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Project"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 180
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true,
+        "footer": {
+          "show": false
+        }
+      },
+      "description": "Jobs running for longer than a minute. A service such as a development server stays here until it stops. Cores busy is the average since the job started."
+    },
+    {
+      "id": 8,
+      "type": "row",
+      "title": "What keeps the machines busy",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 9,
+      "type": "bargauge",
+      "title": "Share of the work by project",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "job-ledger"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 19,
+        "w": 9,
+        "h": 11
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "job-ledger"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT project AS \"Project\", sum(cpu_seconds) / nullif(sum(sum(cpu_seconds)) OVER (), 0) AS \"Share\" FROM runs WHERE outermost AND $__timeFilter(started_at) AND project IN (${project:sqlstring}) AND host IN (${host:sqlstring}) GROUP BY 1 ORDER BY 2 DESC LIMIT 12",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 0,
+          "min": 0,
+          "max": 1,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#338ced"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "basic",
+        "orientation": "horizontal",
+        "namePlacement": "left",
+        "showUnfilled": false,
+        "valueMode": "text",
+        "sizing": "manual",
+        "minVizHeight": 16,
+        "maxVizHeight": 22,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^Share$/",
+          "values": true,
+          "limit": 12
+        }
+      },
+      "description": "Work is time multiplied by the cores that were busy. The twelve projects whose jobs did the most."
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Cores kept busy by jobs",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "job-ledger"
+      },
+      "gridPos": {
+        "x": 9,
+        "y": 19,
+        "w": 15,
+        "h": 11
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "job-ledger"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH settings AS (SELECT greatest($__interval_ms / 1000.0, 60)::float8 AS w, $__unixEpochFrom()::float8 AS f, least($__unixEpochTo(), extract(epoch FROM now()) - 120)::float8 AS t),\nwork AS (\n  SELECT host, cpu_seconds / greatest(seconds, 0.01) AS cores, extract(epoch FROM started_at)::float8 AS s, extract(epoch FROM started_at)::float8 + greatest(seconds, 0.01) AS e\n  FROM runs WHERE outermost AND project IN (${project:sqlstring}) AND host IN (${host:sqlstring}) AND started_at < $__timeTo() AND started_at + make_interval(secs => seconds) > $__timeFrom()\n),\nparts AS (\n  SELECT host, bucket, cores * (least(e, (bucket + 1) * w) - greatest(s, bucket * w)) / w AS cores\n  FROM settings, work, LATERAL generate_series(floor(greatest(s, f) / w)::bigint, floor(least(e, t) / w)::bigint - CASE WHEN e > t THEN 1 ELSE 0 END) AS bucket\n  UNION ALL\n  SELECT host, bucket, 0 FROM settings, (SELECT host, extract(epoch FROM min(reported_at))::float8 AS since FROM jobs WHERE host IN (${host:sqlstring}) GROUP BY 1) AS known,\n  LATERAL generate_series(ceil(greatest(since, f) / w)::bigint, floor(t / w)::bigint - 1) AS bucket\n)\nSELECT to_timestamp(bucket * w) AS time, host AS metric, sum(cores) AS \"Cores\" FROM settings, parts WHERE (bucket + 1) * w <= t GROUP BY 1, 2 ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 1,
+          "min": 0,
+          "displayName": "${__field.labels.metric}",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "axisBorderShow": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Average number of busy cores in each interval. A machine is full when its line reaches the number of cores it has. A job's work is spread evenly over the time it ran. The last two minutes are left out until every running job has reported."
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "Most expensive commands: select one to chart its runs below",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "job-ledger"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 24,
+        "h": 12
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "job-ledger"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT (project || ' · ' || name = ${command:sqlstring})::int AS \"Runs below\", project AS \"Project\", name AS \"Command\", count(*) AS \"Runs\",\n  (count(*) FILTER (WHERE failed))::float / nullif(count(*) FILTER (WHERE NOT running), 0) AS \"Failed, of finished\",\n  percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds) FILTER (WHERE NOT running) AS \"Typical time\",\n  percentile_cont(0.95) WITHIN GROUP (ORDER BY seconds) FILTER (WHERE NOT running) AS \"Slowest 5%\",\n  sum(seconds) AS \"Total time\", sum(cpu_seconds) / nullif(sum(seconds), 0) AS \"Cores busy\", sum(cpu_seconds) / nullif((SELECT sum(cpu_seconds) FROM runs WHERE outermost AND $__timeFilter(started_at) AND project IN (${project:sqlstring}) AND host IN (${host:sqlstring})), 0) AS \"Share, nested included\", max(peak_rss_bytes) AS \"Largest process\", sum(written_bytes) AS \"Written to disk\",\n  project || ' · ' || name AS key\nFROM runs WHERE $__timeFilter(started_at) AND project IN (${project:sqlstring}) AND host IN (${host:sqlstring}) GROUP BY project, name ORDER BY sum(cpu_seconds) DESC LIMIT 100",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "–",
+          "custom": {
+            "align": "auto"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Runs below"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 100
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "Show",
+                        "color": "transparent",
+                        "index": 0
+                      },
+                      "1": {
+                        "text": "Shown",
+                        "color": "#338ced40",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic",
+                  "applyToRow": true
+                }
+              },
+              {
+                "id": "custom.align",
+                "value": "left"
+              },
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Show the runs of this command",
+                    "url": "/d/job-ledger/development-jobs?${__url_time_range}&${project:queryparam}&${host:queryparam}&var-command=${__data.fields.key}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Runs"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 70
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Failed, of finished"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Typical time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Slowest 5%"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Total time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.width",
+                "value": 100
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cores busy"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "custom.width",
+                "value": 100
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Share, nested included"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 1
+              },
+              {
+                "id": "custom.width",
+                "value": 170
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#338ced"
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "basic",
+                  "valueDisplayMode": "text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Largest process"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Written to disk"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Project"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Command"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Show the runs of this command",
+                    "url": "/d/job-ledger/development-jobs?${__url_time_range}&${project:queryparam}&${host:queryparam}&var-command=${__data.fields.key}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "key"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true,
+        "footer": {
+          "show": false
+        }
+      },
+      "description": "Commands that started in the selected period. One that another command started is listed as well, so the shares add up to more than 100%. The highlighted command is the one in the charts below; select another to switch them."
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "$command: time of each run",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "job-ledger"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 42,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "job-ledger"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT started_at AS time, CASE WHEN failed THEN seconds / 60 END AS \"Failed\", CASE WHEN NOT failed THEN seconds / 60 END AS \"Succeeded\" FROM runs WHERE NOT running AND $__timeFilter(started_at) AND project IN (${project:sqlstring}) AND host IN (${host:sqlstring}) AND project || ' · ' || name = ${command:sqlstring} ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: min",
+          "min": 0,
+          "custom": {
+            "drawStyle": "points",
+            "pointSize": 7,
+            "showPoints": "always",
+            "axisBorderShow": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Succeeded"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#00a888"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Failed"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#eb6263"
+                }
+              },
+              {
+                "id": "custom.pointSize",
+                "value": 10
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "description": "How long each run took; failed runs are larger. Rising dots mean the command is getting slower; the chart on the right tells why."
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "$command: cores busy in each run",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "job-ledger"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 42,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "job-ledger"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT started_at AS time, CASE WHEN failed THEN 60 * cpu_seconds / greatest(seconds, 0.01) / 60 END AS \"Failed\", CASE WHEN NOT failed THEN 60 * cpu_seconds / greatest(seconds, 0.01) / 60 END AS \"Succeeded\" FROM runs WHERE NOT running AND $__timeFilter(started_at) AND project IN (${project:sqlstring}) AND host IN (${host:sqlstring}) AND project || ' · ' || name = ${command:sqlstring} ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "points",
+            "pointSize": 7,
+            "showPoints": "always",
+            "axisBorderShow": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Succeeded"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#00a888"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Failed"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#eb6263"
+                }
+              },
+              {
+                "id": "custom.pointSize",
+                "value": 10
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "description": "Average busy cores during each run; failed runs are larger. If runs take longer on fewer cores, the machine was busy. If they take longer on the same cores, the command does more work. A run near zero mostly waited, for example for another machine."
+    },
+    {
+      "id": 15,
+      "type": "row",
+      "title": "Disks",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 51,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Disk used over time",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "job-ledger"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 52,
+        "w": 10,
+        "h": 10
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "job-ledger"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(at, $__interval), host || CASE WHEN mount = '/' THEN '' ELSE ' ' || mount END AS metric, max(1 - available_bytes::float / size_bytes) AS \"Used\" FROM filesystems WHERE $__timeFilter(at) AND host IN (${host:sqlstring}) GROUP BY 1, 2 ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "displayName": "${__field.labels.metric}",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "axisBorderShow": false,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 17,
+      "type": "table",
+      "title": "What the space is used for",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "job-ledger"
+      },
+      "gridPos": {
+        "x": 10,
+        "y": 52,
+        "w": 14,
+        "h": 10
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "job-ledger"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT host AS \"Machine\", area AS \"Kind\", coalesce(sum(bytes) FILTER (WHERE at = latest), 0) AS \"Size\", coalesce(sum(rebuildable_bytes) FILTER (WHERE at = latest), 0) AS \"Can be rebuilt\", CASE WHEN bool_or(earliest < latest) THEN coalesce(sum(bytes) FILTER (WHERE at = latest), 0) - coalesce(sum(bytes) FILTER (WHERE at = earliest), 0) END AS \"Grown in period\" FROM (SELECT host, max(at) AS latest, min(at) AS earliest FROM directories WHERE $__timeFilter(at) AND host IN (${host:sqlstring}) GROUP BY host) AS measured JOIN disk_use USING (host) WHERE at IN (latest, earliest) GROUP BY 1, 2 ORDER BY \"Size\" DESC",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "–",
+          "custom": {
+            "align": "auto"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Size"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Can be rebuilt"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Grown in period"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Machine"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true,
+        "footer": {
+          "show": false
+        }
+      },
+      "description": "Measured four times a day. Can be rebuilt: dependencies and build output. Growth is since the first measurement in the selected period, and a dash when there is only one. Copies that share storage count in full."
+    },
+    {
+      "id": 18,
+      "type": "bargauge",
+      "title": "Disk use by project",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "job-ledger"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 62,
+        "w": 8,
+        "h": 12
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "job-ledger"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT project AS \"Project\", sum(bytes) AS \"Size\" FROM (SELECT host, max(at) AS latest, min(at) AS earliest FROM directories WHERE $__timeFilter(at) AND host IN (${host:sqlstring}) GROUP BY host) AS measured JOIN disk_use USING (host) WHERE at = latest AND project IS NOT NULL AND project IN (${project:sqlstring}) GROUP BY 1 ORDER BY 2 DESC LIMIT 14",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#338ced"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "basic",
+        "orientation": "horizontal",
+        "namePlacement": "left",
+        "showUnfilled": false,
+        "valueMode": "text",
+        "sizing": "manual",
+        "minVizHeight": 16,
+        "maxVizHeight": 22,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^Size$/",
+          "values": true,
+          "limit": 14
+        }
+      },
+      "description": "Checkouts, worktrees and relay-jobs workspaces of each project together."
+    },
+    {
+      "id": 19,
+      "type": "table",
+      "title": "Largest directories",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "job-ledger"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 62,
+        "w": 16,
+        "h": 12
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "job-ledger"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT regexp_replace(path, '^/(home|Users)/[^/]+/', '~/') AS \"Directory\", host AS \"Machine\", project AS \"Project\", coalesce(sum(bytes) FILTER (WHERE at = latest), 0) AS \"Size\", coalesce(sum(rebuildable_bytes) FILTER (WHERE at = latest), 0) AS \"Can be rebuilt\", CASE WHEN bool_or(earliest < latest) THEN coalesce(sum(bytes) FILTER (WHERE at = latest), 0) - coalesce(sum(bytes) FILTER (WHERE at = earliest), 0) END AS \"Grown in period\" FROM (SELECT host, max(at) AS latest, min(at) AS earliest FROM directories WHERE $__timeFilter(at) AND host IN (${host:sqlstring}) GROUP BY host) AS measured JOIN disk_use USING (host) WHERE at IN (latest, earliest) AND (project IS NULL OR project IN (${project:sqlstring})) GROUP BY 1, 2, 3 ORDER BY \"Size\" DESC LIMIT 200",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "–",
+          "custom": {
+            "align": "auto"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Size"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Can be rebuilt"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Grown in period"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Machine"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Project"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Machine"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Size"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true,
+        "footer": {
+          "show": false
+        }
+      },
+      "description": "Measured four times a day. Can be rebuilt: dependencies and build output. Growth is since the first measurement in the selected period, and a dash when there is only one. Copies that share storage count in full."
+    },
+    {
+      "id": 20,
+      "type": "row",
+      "title": "Remote jobs",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 74,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 21,
+      "type": "table",
+      "title": "Jobs sent through relay-jobs",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "job-ledger"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 75,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "job-ledger"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT coalesce(project, 'unknown') AS \"Project\", worker AS \"Machine\", count(*) AS \"Jobs\",\n  (count(*) FILTER (WHERE state = 'failed'))::float / nullif(count(*) FILTER (WHERE state IN ('succeeded', 'failed')), 0) AS \"Failed, of finished\",\n  percentile_cont(0.5) WITHIN GROUP (ORDER BY queue_seconds) AS \"Typical wait\",\n  percentile_cont(0.5) WITHIN GROUP (ORDER BY execution_seconds) AS \"Typical time\",\n  sum(execution_seconds) AS \"Total time\"\nFROM relay_jobs WHERE $__timeFilter(created_at) AND worker <> '' AND coalesce(project, 'unknown') IN (${project:sqlstring})\nGROUP BY 1, 2 ORDER BY \"Total time\" DESC NULLS LAST LIMIT 100",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "–",
+          "custom": {
+            "align": "auto"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Jobs"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 100
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Failed, of finished"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.width",
+                "value": 160
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Typical wait"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Typical time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Total time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Machine"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 200
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true,
+        "footer": {
+          "show": false
+        }
+      },
+      "description": "All machines, whatever is selected above. Timings come from the coordinator; without them there is a dash."
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "project",
+        "label": "Project",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "job-ledger"
+        },
+        "query": "SELECT project FROM (SELECT project FROM runs UNION SELECT coalesce(project, 'unknown') FROM relay_jobs UNION SELECT project FROM directories WHERE project IS NOT NULL) AS found ORDER BY 1",
+        "definition": "SELECT project FROM (SELECT project FROM runs UNION SELECT coalesce(project, 'unknown') FROM relay_jobs UNION SELECT project FROM directories WHERE project IS NOT NULL) AS found ORDER BY 1",
+        "refresh": 2,
+        "sort": 0,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": []
+      },
+      {
+        "name": "host",
+        "label": "Machine",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "job-ledger"
+        },
+        "query": "SELECT DISTINCT host FROM jobs ORDER BY 1",
+        "definition": "SELECT DISTINCT host FROM jobs ORDER BY 1",
+        "refresh": 2,
+        "sort": 0,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": []
+      },
+      {
+        "name": "command",
+        "label": "Command",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "job-ledger"
+        },
+        "query": "SELECT project || ' · ' || name FROM runs WHERE $__timeFilter(started_at) AND project IN (${project:sqlstring}) AND host IN (${host:sqlstring}) GROUP BY project, name ORDER BY sum(cpu_seconds) DESC LIMIT 300",
+        "definition": "SELECT project || ' · ' || name FROM runs WHERE $__timeFilter(started_at) AND project IN (${project:sqlstring}) AND host IN (${host:sqlstring}) GROUP BY project, name ORDER BY sum(cpu_seconds) DESC LIMIT 300",
+        "refresh": 2,
+        "sort": 0,
+        "multi": false,
+        "includeAll": false,
+        "options": []
+      }
+    ]
+  }
+}

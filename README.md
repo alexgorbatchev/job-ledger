@@ -1,5 +1,7 @@
 `job-ledger` records what tests, checks and builds cost in time, CPU, memory and disk, on every machine you develop on. It is for people who run many projects at once, often through coding agents, and need to see which job is eating the machine.
 
+![The dashboard's table of the most expensive commands, with every run of the selected one charted below it](docs/command.png)
+
 # What It Does
 
 - **Records without wrappers:** Reads the usage the kernel reports for each process, so jobs are measured however they were started; on Linux, in containers too.
@@ -13,7 +15,7 @@
 - Run the recorder as a service on each machine, with one Postgres database for all of them.
 - Work as usual. Tests, checks, builds and `just` recipes are recognized by their command line.
 - Finished jobs reach the database within seconds. Jobs that keep running, such as development servers, are updated every minute.
-- Ask `job-ledger job cost` what is expensive, or point a dashboard at the `runs` view.
+- Ask `job-ledger job cost` what is expensive, or open the [Grafana dashboard](#dashboard).
 
 # How it Really Works
 
@@ -98,6 +100,17 @@ bun test	4	2	90s	90s	6m	2.0	2.0GB	20MB
 | :--- | :--- | :--- | :--- |
 | `--by <key>` | | `area` | Add up by `area`, `project` or `path` |
 | `--since <span>` | | `7d` | Period that `grown` compares with |
+
+# Dashboard
+
+[`deploy/grafana/dashboard.json`](deploy/grafana/dashboard.json) is a dashboard for [Grafana](https://grafana.com/) 12. It shows what runs now, which projects keep the machines busy, how long every run of a command took, and what fills the disks. The records in these pictures are invented.
+
+![Totals, jobs running now, share of the work by project and busy cores by machine](docs/overview.png)
+
+![Disk use over time, by kind, by project and by directory](docs/disks.png)
+
+- **Data source:** Add the database to Grafana as a PostgreSQL data source with the UID `job-ledger`, reading as `job_ledger_reader`. [`deploy/grafana/datasource.yaml`](deploy/grafana/datasource.yaml) does this when you provision Grafana from files.
+- **Dashboard:** Import `dashboard.json`, or put it in a provisioned dashboard directory.
 
 # License
 
