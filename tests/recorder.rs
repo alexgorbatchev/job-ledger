@@ -125,7 +125,7 @@ fn records_a_real_job() {
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("repos/ledger-probe");
     fs::create_dir_all(&project).unwrap();
-    fs::write(project.join("large"), vec![1; 3_000_000]).unwrap();
+    fs::write(project.join("large"), vec![1; 12_000_000]).unwrap();
     let relay = temp.path().join("relay");
     fs::create_dir_all(relay.join("jobs/r1")).unwrap();
     fs::write(
@@ -220,7 +220,7 @@ fn records_a_real_job() {
         )
         .unwrap()
         .get(0);
-    assert!((3_000_000..3_200_000).contains(&large), "{large}");
+    assert!((12_000_000..12_200_000).contains(&large), "{large}");
     let other: i64 = client
         .query_one("SELECT (SELECT count(*) FROM relay_jobs) + (SELECT count(DISTINCT mount) FROM filesystems)", &[])
         .unwrap()

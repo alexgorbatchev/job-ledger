@@ -143,6 +143,7 @@ fn reports_costs_and_runs() {
             .1
             .contains("peak memory")
     );
+    let since = ["disk", "usage", "--since", "1h", "--config", config];
     let directories: Vec<Value> = [(90_000.0, 9_000_000_000u64), (60.0, 5_000_000_000)]
         .into_iter()
         .map(|(age, bytes)| {
@@ -159,6 +160,7 @@ fn reports_costs_and_runs() {
     store
         .write(&serde_json::from_value(batch).unwrap())
         .unwrap();
+    assert!(run(&since, Mode::Agent).1.ends_with("\tunknown\n"));
     for (by, key) in [
         ("area", "checkouts"),
         ("project", "studio"),

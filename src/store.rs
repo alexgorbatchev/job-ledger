@@ -87,8 +87,8 @@ pub struct Use {
     pub key: String,
     pub bytes: i64,
     pub rebuildable_bytes: i64,
-    /// Change since the oldest measurement in the period.
-    pub grown_bytes: i64,
+    /// Change since the oldest measurement in the period, when there is an older one.
+    pub grown_bytes: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -247,8 +247,9 @@ impl Store {
             "SELECT host, {key},
                 coalesce(sum(bytes) FILTER (WHERE at = latest), 0)::bigint AS now,
                 coalesce(sum(rebuildable_bytes) FILTER (WHERE at = latest), 0)::bigint,
-                (coalesce(sum(bytes) FILTER (WHERE at = latest), 0)
-                    - coalesce(sum(bytes) FILTER (WHERE at = earliest), 0))::bigint
+                CASE WHEN bool_or(earliest < latest) THEN
+                    (coalesce(sum(bytes) FILTER (WHERE at = latest), 0)
+                        - coalesce(sum(bytes) FILTER (WHERE at = earliest), 0))::bigint END
              FROM (SELECT host, max(at) AS latest, min(at) AS earliest FROM directories
                 WHERE at > now() - make_interval(secs => $2) GROUP BY host) AS measured
              JOIN disk_use USING (host)

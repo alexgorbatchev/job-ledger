@@ -282,7 +282,7 @@ fn compares_disk_use_with_the_start_of_the_period() {
     };
     store.write(&batch).unwrap();
     store.write(&batch).unwrap();
-    let mut space = |group, project| -> Vec<(String, i64, i64, i64)> {
+    let mut space = |group, project| -> Vec<(String, i64, i64, Option<i64>)> {
         store
             .space(group, project, 604_800.0, 20)
             .unwrap()
@@ -293,18 +293,18 @@ fn compares_disk_use_with_the_start_of_the_period() {
             })
             .collect()
     };
-    let caches = ("worker caches".to_owned(), 80, 40, 0);
+    let caches = ("worker caches".to_owned(), 80, 40, None);
     assert_eq!(
         space(Space::Area, None),
-        [("server checkouts".into(), 210, 105, 80), caches]
+        [("server checkouts".into(), 210, 105, Some(80)), caches]
     );
     assert_eq!(space(Space::Project, None)[1].0, "worker none");
     assert_eq!(
         space(Space::Path, Some("studio")),
         [
-            ("server /w/a".into(), 150, 75, 50),
-            ("server /w/new".into(), 60, 30, 60),
-            ("server /w/gone".into(), 0, 0, -30)
+            ("server /w/a".into(), 150, 75, Some(50)),
+            ("server /w/new".into(), 60, 30, Some(60)),
+            ("server /w/gone".into(), 0, 0, Some(-30))
         ]
     );
 }

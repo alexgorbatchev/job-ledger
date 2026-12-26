@@ -41,7 +41,7 @@ A signal shows as 128 plus its number: `exit 137` was killed. Running jobs appea
 
 ## `job-ledger disk usage`
 
-Shows the latest directory sizes, largest first: `host`, the `--by` key, `size`, `rebuildable` (dependencies and build output) and `grown` (change since the oldest measurement in the period). Measured four times a day, so a cleanup shows up hours later. Copies that share storage count in full.
+Shows the latest directory sizes, largest first: `host`, the `--by` key, `size`, `rebuildable` (dependencies and build output) and `grown` (change since the oldest measurement in the period, `unknown` when there is only one). Measured four times a day, so a cleanup shows up hours later. Copies that share storage count in full.
 
 | Flag | Type | Default | Purpose |
 | --- | --- | --- | --- |

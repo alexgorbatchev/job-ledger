@@ -283,13 +283,16 @@ fn use_rows(by: &str, found: &[Use]) -> Rows {
         rows: found
             .iter()
             .map(|space| {
-                let sign = if space.grown_bytes < 0 { "-" } else { "+" };
+                let grown = space.grown_bytes.map(|grown| {
+                    let sign = if grown < 0 { "-" } else { "+" };
+                    format!("{sign}{}", size(grown.abs()))
+                });
                 vec![
                     space.host.clone(),
                     space.key.clone(),
                     size(space.bytes),
                     size(space.rebuildable_bytes),
-                    format!("{sign}{}", size(space.grown_bytes.abs())),
+                    grown.unwrap_or_else(|| "unknown".into()),
                 ]
             })
             .collect(),

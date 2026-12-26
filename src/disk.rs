@@ -14,8 +14,8 @@ use std::{
 
 /// The area of files outside every named directory.
 const REST: &str = "other";
-/// Directories smaller than this are not worth a row.
-const SMALLEST: u64 = 1_000_000;
+/// Directories smaller than this are not worth a row and count toward the one around them.
+const SMALLEST: u64 = 10_000_000;
 
 /// The size of one directory at one moment.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -88,6 +88,7 @@ fn parts(path: &Path) -> Vec<Vec<u8>> {
 }
 
 struct Named {
+    around: usize,
     area: String,
     path: PathBuf,
     bytes: u64,
@@ -113,6 +114,7 @@ pub fn measure(
     let device = fs::metadata(mount)?.dev();
     let depth = parts(mount).len();
     let mut found = vec![Named {
+        around: 0,
         area: areas.of(mount, depth).unwrap_or(REST).to_owned(),
         path: mount.to_owned(),
         bytes: 0,
@@ -163,6 +165,7 @@ pub fn measure(
             let named = match areas.of(&path, depth) {
                 Some(area) => {
                     found.push(Named {
+                        around: visit.named,
                         area: area.to_owned(),
                         path: path.clone(),
                         bytes: 0,
@@ -180,9 +183,17 @@ pub fn measure(
             });
         }
     }
+    // A directory is found after the one around it, so backwards every small one moves out.
+    for at in (1..found.len()).rev() {
+        if found[at].bytes < SMALLEST {
+            let (around, bytes) = (found[at].around, std::mem::take(&mut found[at].bytes));
+            found[around].bytes += bytes;
+            found[around].rebuildable += std::mem::take(&mut found[at].rebuildable);
+        }
+    }
     let directories = found
         .into_iter()
-        .filter(|named| named.bytes >= SMALLEST)
+        .filter(|named| named.bytes > 0)
         .map(|named| {
             let location = locate(&named.path);
             Directory {
@@ -204,7 +215,8 @@ pub fn measure(
 mod tests {
     use super::*;
 
-    const MB: usize = 1 << 20;
+    /// Large enough that directories themselves do not show.
+    const UNIT: usize = 10 << 20;
 
     fn file(root: &Path, path: &str, size: usize) {
         let path = root.join(path);
@@ -224,14 +236,14 @@ mod tests {
     fn puts_every_file_in_the_deepest_named_directory() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        file(root, "repos/studio/src/a", 2 * MB);
-        file(root, "repos/studio/node_modules/x/b", 3 * MB);
+        file(root, "repos/studio/src/a", 2 * UNIT);
+        file(root, "repos/studio/node_modules/x/b", 3 * UNIT);
         file(root, "repos/studio/target/CACHEDIR.TAG", 1);
-        file(root, "repos/studio/target/debug/c", 4 * MB);
-        file(root, "repos/main/a", 2 * MB);
-        file(root, "repos/tiny/a", 10);
-        file(root, "trees/studio/t3/a", 2 * MB);
-        file(root, "cache/big", 6 * MB);
+        file(root, "repos/studio/target/debug/c", 4 * UNIT);
+        file(root, "repos/main/a", 2 * UNIT);
+        file(root, "repos/tiny/node_modules/a", UNIT / 2);
+        file(root, "trees/studio/t3/a", 2 * UNIT);
+        file(root, "cache/big", 6 * UNIT);
         fs::create_dir_all(root.join("trees/studio/t4")).unwrap();
         for linked in ["cache/linked", "trees/studio/t4/linked"] {
             fs::hard_link(root.join("cache/big"), root.join(linked)).unwrap();
@@ -247,18 +259,18 @@ mod tests {
                 .iter()
                 .find(|directory| Path::new(&directory.path) == path)
                 .unwrap_or_else(|| panic!("{path:?} is missing"));
-            let megabytes = |bytes: u64| (bytes as f64 / MB as f64).round();
+            let units = |bytes: u64| (bytes as f64 / UNIT as f64 * 2.0).round() / 2.0;
             (
                 found.area.as_str(),
-                megabytes(found.bytes),
-                megabytes(found.rebuildable_bytes),
+                units(found.bytes),
+                units(found.rebuildable_bytes),
             )
         };
         assert_eq!(of("repos/studio"), ("checkouts", 9.0, 7.0));
         assert_eq!(of("repos/main"), ("the main one", 2.0, 0.0));
         assert_eq!(of("trees/studio/t3"), ("checkouts", 2.0, 0.0));
         assert_eq!(of("trees/studio/t4"), ("checkouts", 2.0, 0.0));
-        assert_eq!(of(""), ("other", 4.0, 0.0));
+        assert_eq!(of(""), ("other", 4.5, 0.5));
         assert_eq!(found.len(), 5);
         let studio = found
             .iter()
