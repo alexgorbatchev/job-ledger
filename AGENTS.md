@@ -4,6 +4,8 @@ Rust CLI and Linux and macOS service that records what development jobs cost. Th
 
 Load the `programming` skill before changing code, tests, recipes or CI, and `docs-writer` before changing README.md or this file.
 
+This repository is public. Never commit private domains, network addresses, machine names or the names of private projects, in tests and examples either.
+
 ## Commands
 
 - `just setup`: prepare the toolchain. `just run <args>` and `just run-ai <args>`: run from source.
