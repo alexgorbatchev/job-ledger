@@ -6,7 +6,7 @@
 use crate::{
     command::{Command, Kind, recognize},
     events::{Event, Usage},
-    project::{Location, relative_target},
+    project::{Location, relative_target, session_project},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -234,6 +234,9 @@ impl<P: Processes> Tracker<P> {
             location.project.clone_from(&around.job.project);
             location.workspace.clone_from(&around.job.workspace);
             location.branch.clone_from(&around.job.branch);
+        }
+        if location.project.is_none() && location.workspace.is_none() {
+            location.project = session_project(&location.root);
         }
         // The same after a restart of the recorder, so an adopted job keeps its record.
         let started = self.processes.started(process).unwrap_or(at_nanos);

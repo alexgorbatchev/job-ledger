@@ -5,6 +5,9 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+/// How many copies of copies to follow back to a repository.
+const LOCAL_ORIGINS: usize = 5;
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Location {
     pub project: Option<String>,
@@ -33,7 +36,7 @@ pub fn locate(directory: &Path) -> Location {
         };
         let inside = directory.strip_prefix(root).unwrap_or(Path::new(""));
         return Location {
-            project: origin(&git).or_else(|| name_from_path(root)),
+            project: repository(&git, LOCAL_ORIGINS).or_else(|| name_from_path(root)),
             root: root.to_owned(),
             directory: inside.to_string_lossy().into_owned(),
             branch: branch(&git),
@@ -99,7 +102,24 @@ fn branch(git: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The repository name in the origin URL, the same for every clone and worktree.
+/// The repository name in the origin URL, the same for every clone and worktree. A copy
+/// of a local checkout belongs to that checkout's repository, `hops` copies back at most.
+fn repository(git: &Path, hops: usize) -> Option<String> {
+    let url = origin(git)?;
+    if !url.starts_with(['/', '.']) && !url.starts_with("file:") {
+        let name = url.trim_end_matches('/').rsplit(['/', ':']).next()?;
+        let name = name.trim_end_matches(".git");
+        return (!name.is_empty()).then(|| name.to_owned());
+    }
+    let hops = hops.checked_sub(1)?;
+    let source = git
+        .parent()?
+        .join(url.strip_prefix("file://").unwrap_or(&url));
+    git_directory(&source)
+        .and_then(|git| repository(&git, hops))
+        .or_else(|| name_from_path(&source))
+}
+
 fn origin(git: &Path) -> Option<String> {
     let common = fs::read_to_string(git.join("commondir"))
         .map(|text| git.join(text.trim()))
@@ -110,14 +130,7 @@ fn origin(git: &Path) -> Option<String> {
         if line.starts_with('[') {
             in_origin = line == "[remote \"origin\"]";
         } else if in_origin && let Some(url) = line.strip_prefix("url") {
-            let url = url.trim_start().strip_prefix('=')?.trim();
-            // Tests clone from a directory next to theirs; its name says nothing.
-            if url.starts_with(['/', '.']) || url.starts_with("file:") {
-                return None;
-            }
-            let name = url.trim_end_matches('/').rsplit(['/', ':']).next()?;
-            let name = name.trim_end_matches(".git");
-            return (!name.is_empty()).then(|| name.to_owned());
+            return Some(url.trim_start().strip_prefix('=')?.trim().to_owned());
         }
     }
     None
@@ -142,15 +155,93 @@ pub fn name_from_path(path: &Path) -> Option<String> {
     if holder.join(name).is_dir() && parts[at] != "repos" {
         return Some(name.to_owned());
     }
-    // `acme-studio-roof-edge` was a clone of `acme-studio` that sat beside it.
-    let mut shorter = name;
-    while let Some((head, _)) = shorter.rsplit_once('-') {
-        if holder.join(head).join(".git").is_dir() {
-            return Some(head.to_owned());
+    // `acme-studio-roof-edge` was a copy of `acme-studio` that sat beside it.
+    let mut head = name;
+    loop {
+        if let Some(git) = git_directory(&holder.join(head)) {
+            return repository(&git, 1).or_else(|| Some(head.to_owned()));
         }
-        shorter = head;
+        if head != name
+            && let Some(project) = shared_by_worktrees(&holder, head)
+        {
+            return Some(project);
+        }
+        let Some((shorter, _)) = head.rsplit_once(['-', '.']) else {
+            return Some(name.to_owned());
+        };
+        head = shorter;
     }
-    Some(name.to_owned())
+}
+
+/// The one repository of every checkout in `holder` named `prefix-…`, if any of them is a
+/// linked worktree. `acme-1201-heap` was one too when that holds for `acme`.
+fn shared_by_worktrees(holder: &Path, prefix: &str) -> Option<String> {
+    let mut shared = None;
+    let mut linked = false;
+    for entry in fs::read_dir(holder).ok()?.flatten() {
+        let name = entry.file_name();
+        if !name
+            .to_str()
+            .and_then(|name| name.strip_prefix(prefix))
+            .is_some_and(|rest| rest.starts_with('-'))
+        {
+            continue;
+        }
+        let Some(git) = git_directory(&entry.path()) else {
+            continue;
+        };
+        linked |= entry.path().join(".git").is_file();
+        let project = repository(&git, 1)?;
+        if shared.get_or_insert_with(|| project.clone()) != &project {
+            return None;
+        }
+    }
+    shared.filter(|_| linked)
+}
+
+/// The project of the coding-agent session that owns a scratch directory. Claude Code
+/// names it after the directory the session runs in: `/tmp/claude-1000/-home-me-repos-app/…`.
+pub fn session_project(directory: &Path) -> Option<String> {
+    let mut parts = directory
+        .components()
+        .filter_map(|part| part.as_os_str().to_str());
+    parts.find(|part| part.starts_with("claude-"))?;
+    let session = parts.next().filter(|name| name.starts_with('-'))?;
+    let (reached, rest) = decode(Path::new("/"), session);
+    locate(&reached.join(rest.trim_start_matches('-'))).project
+}
+
+/// Follows a path whose separators and punctuation were all written as `-` as far as it
+/// still exists. Returns that directory and what is left.
+fn decode(directory: &Path, encoded: &str) -> (PathBuf, String) {
+    let mut best = (directory.to_owned(), encoded.to_owned());
+    let Some(wanted) = encoded.strip_prefix('-') else {
+        return best;
+    };
+    for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
+        let name: String = entry
+            .file_name()
+            .to_string_lossy()
+            .chars()
+            .map(|letter| {
+                if letter.is_ascii_alphanumeric() {
+                    letter
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        if let Some(rest) = wanted.strip_prefix(&name)
+            && (rest.is_empty() || rest.starts_with('-'))
+            && entry.path().is_dir()
+        {
+            let found = decode(&entry.path(), rest);
+            if found.1.len() < best.1.len() {
+                best = found;
+            }
+        }
+    }
+    best
 }
 
 #[cfg(test)]
@@ -209,9 +300,19 @@ mod tests {
         assert_eq!(found.project.as_deref(), Some("studio"));
         assert_eq!(found.branch, None);
 
+        let copy = temp.path().join("copy");
+        clone(&copy, worktree.to_str().unwrap());
+        assert_eq!(locate(&copy).project.as_deref(), Some("studio"));
+        let again = temp.path().join("again");
+        clone(&again, &format!("file://{}", copy.display()));
+        assert_eq!(locate(&again).project.as_deref(), Some("studio"));
+
         let fixture = temp.path().join("fixture");
         clone(&fixture, "/tmp/x/origin.git");
         assert_eq!(locate(&fixture).project, None);
+        let own = temp.path().join("own");
+        clone(&own, own.to_str().unwrap());
+        assert_eq!(locate(&own).project, None);
     }
 
     #[test]
@@ -256,6 +357,83 @@ mod tests {
             (nowhere.project, nowhere.root),
             (None, "/nonexistent/x".into())
         );
+    }
+
+    #[test]
+    fn names_a_deleted_worktree_after_the_repository_its_siblings_share() {
+        let temp = tempfile::tempdir().unwrap();
+        let repos = temp.path().join("repos");
+        let worktree = |main: &str, name: &str| {
+            let git = repos.join(main).join(".git/worktrees").join(name);
+            write(git.join("commondir"), "../..\n");
+            write(
+                repos.join(name).join(".git"),
+                &format!("gitdir: {}\n", git.display()),
+            );
+        };
+        let name = |gone: &str| name_from_path(&repos.join(gone)).unwrap();
+        clone(
+            &repos.join("acme-studio"),
+            "git@github.com:me/acme-studio.git",
+        );
+        fs::create_dir_all(repos.join("acme-notes")).unwrap();
+        assert_eq!(name("acme-1201-heap"), "acme-1201-heap");
+        worktree("acme-studio", "acme-1230-create");
+        assert_eq!(name("acme-1201-heap"), "acme-studio");
+        assert_eq!(name("acme-studio.fix-1"), "acme-studio");
+        assert_eq!(name("other"), "other");
+
+        // Different projects share this prefix, so it says nothing.
+        clone(
+            &repos.join("agent-wrap"),
+            "git@github.com:me/agent-wrap.git",
+        );
+        clone(
+            &repos.join("agent-snip"),
+            "git@github.com:me/agent-snip.git",
+        );
+        worktree("agent-wrap", "agent-wrap-fix");
+        assert_eq!(name("agent-old"), "agent-old");
+
+        // A directory deleted from a checkout that has another name than its repository.
+        clone(&repos.join("cli-go"), "git@github.com:me/cli.git");
+        assert_eq!(name("cli-go/.workspaces/land"), "cli");
+    }
+
+    #[test]
+    fn names_scratch_directories_after_the_session_that_owns_them() {
+        let temp = tempfile::tempdir().unwrap();
+        clone(
+            &temp.path().join("repos/road-crossing"),
+            "git@github.com:me/crossing.git",
+        );
+        fs::create_dir_all(temp.path().join(".t3/worktrees/studio")).unwrap();
+        let project = |session: &str| {
+            let encoded: String = temp
+                .path()
+                .join(session)
+                .to_str()
+                .unwrap()
+                .replace(['/', '.', '_'], "-");
+            session_project(
+                &Path::new("/tmp/claude-1000")
+                    .join(encoded)
+                    .join("5d/scratch"),
+            )
+        };
+        assert_eq!(project("repos/road-crossing").as_deref(), Some("crossing"));
+        assert_eq!(
+            project("repos/road-crossing-fix").as_deref(),
+            Some("crossing")
+        );
+        // The worktree is gone.
+        assert_eq!(
+            project(".t3/worktrees/studio/t3-1f-2e").as_deref(),
+            Some("studio")
+        );
+        assert_eq!(project("elsewhere"), None);
+        assert_eq!(session_project(Path::new("/tmp/claude-1000/notes")), None);
+        assert_eq!(session_project(Path::new("/tmp/x")), None);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use crate::{
     command::{Kind, recognize},
-    project::{locate, name_from_path},
+    project::{locate, name_from_path, session_project},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -79,7 +79,8 @@ impl From<Record> for RelayJob {
                 locate(&record.source).project
             } else {
                 name_from_path(&record.source)
-            },
+            }
+            .or_else(|| session_project(&record.source)),
             kind: command.as_ref().map_or(Kind::Other, |command| command.kind),
             name: command.map_or_else(
                 || program.rsplit('/').next().unwrap_or_default().to_owned(),
